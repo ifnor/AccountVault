@@ -7,6 +7,197 @@
   let totpWidget = null;
   let totpTimer = null;
   let totpDismissed = false;
+  let activeFieldMapping = null; // { pattern, userSelector, pwdSelector, otpSelector }
+  let lastFocusedUserInput = null;
+
+  function registrableDomain(host) {
+    const clean = (host || "").trim().toLowerCase().replace(/^www\./, "");
+    const parts = clean.split(".").filter(Boolean);
+    if (parts.length <= 2) return clean;
+    const last2 = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    const multiTlds = new Set([
+      "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "co.uk", "org.uk",
+      "co.jp", "ne.jp", "com.hk", "com.tw", "com.au", "co.kr"
+    ]);
+    if (multiTlds.has(last2) && parts.length >= 3) {
+      return `${parts[parts.length - 3]}.${last2}`;
+    }
+    return last2;
+  }
+
+  function matchHostPattern(pattern, targetHost) {
+    const p = (pattern || "").trim().toLowerCase().replace(/^www\./, "");
+    const h = (targetHost || "").trim().toLowerCase().replace(/^www\./, "");
+    if (!p || !h || p === "*") return false;
+    if (p.includes("*")) {
+      if (p.startsWith("*.")) {
+        const suffix = p.slice(2);
+        return Boolean(suffix) && (h === suffix || h.endsWith(`.${suffix}`));
+      }
+      const escaped = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+      return new RegExp(`^${escaped}$`).test(h);
+    }
+    return p === h;
+  }
+
+  function pickBestFieldMapping(mappings, host, pathname) {
+    if (!mappings || typeof mappings !== "object") return null;
+    const cleanHost = (host || "").toLowerCase().replace(/^www\./, "");
+    const hostPath = `${cleanHost}${pathname || ""}`;
+
+    // 1. Exact host + pathname
+    if (mappings[hostPath]) return { pattern: hostPath, ...mappings[hostPath] };
+    // 2. Exact host
+    if (mappings[cleanHost]) return { pattern: cleanHost, ...mappings[cleanHost] };
+
+    // 3. Wildcard patterns sorted by specificity (longer literal length wins)
+    const wildcards = Object.keys(mappings)
+      .filter((k) => k.includes("*") && matchHostPattern(k, cleanHost))
+      .sort((a, b) => b.replace(/\*/g, "").length - a.replace(/\*/g, "").length);
+    if (wildcards.length > 0) {
+      const k = wildcards[0];
+      return { pattern: k, ...mappings[k] };
+    }
+
+    // 4. Registrable domain fallback
+    const reg = registrableDomain(cleanHost);
+    if (reg && mappings[reg]) return { pattern: reg, ...mappings[reg] };
+    return null;
+  }
+
+  async function refreshActiveFieldMapping() {
+    try {
+      const data = await chrome.storage.local.get(["av_field_mappings"]);
+      activeFieldMapping = pickBestFieldMapping(data.av_field_mappings || {}, location.hostname, location.pathname);
+    } catch {
+      activeFieldMapping = null;
+    }
+    return activeFieldMapping;
+  }
+
+  async function saveFieldMapping(pattern, fields) {
+    const key = (pattern || location.hostname).trim().toLowerCase().replace(/^www\./, "");
+    if (!key) return;
+    const data = await chrome.storage.local.get(["av_field_mappings"]);
+    const mappings = data.av_field_mappings || {};
+    const prev = mappings[key] || {};
+    mappings[key] = {
+      ...prev,
+      ...fields,
+      updatedAt: Date.now()
+    };
+    await chrome.storage.local.set({ av_field_mappings: mappings });
+    activeFieldMapping = { pattern: key, ...mappings[key] };
+  }
+
+  async function deleteFieldMapping(pattern) {
+    if (!pattern) return;
+    const data = await chrome.storage.local.get(["av_field_mappings"]);
+    const mappings = data.av_field_mappings || {};
+    delete mappings[pattern];
+    await chrome.storage.local.set({ av_field_mappings: mappings });
+    await refreshActiveFieldMapping();
+  }
+
+  function querySelectorAllDeep(selector, root = document) {
+    const results = [];
+    const visit = (node) => {
+      if (!node || typeof node.querySelectorAll !== "function") return;
+      try {
+        results.push(...node.querySelectorAll(selector));
+      } catch {}
+      const all = node.querySelectorAll("*");
+      for (const el of all) {
+        if (el.shadowRoot) visit(el.shadowRoot);
+      }
+    };
+    visit(root);
+    return results;
+  }
+
+  function cssEscapeIdent(val) {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+      return CSS.escape(val);
+    }
+    return String(val).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+  }
+
+  function buildSingleRootSelector(el, rootNode) {
+    if (!el || el.nodeType !== 1) return "";
+    if (el.id) {
+      const sel = `#${cssEscapeIdent(el.id)}`;
+      try {
+        if (rootNode.querySelectorAll(sel).length === 1) return sel;
+      } catch {}
+    }
+    for (const attr of ["data-testid", "name", "autocomplete"]) {
+      const val = el.getAttribute(attr);
+      if (val) {
+        const sel = `${el.tagName.toLowerCase()}[${attr}="${val.replace(/"/g, '\\"')}"]`;
+        try {
+          if (rootNode.querySelectorAll(sel).length === 1) return sel;
+        } catch {}
+      }
+    }
+    const parts = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1 && cur !== rootNode && cur !== document.documentElement) {
+      let part = cur.tagName.toLowerCase();
+      if (cur.id) {
+        part = `#${cssEscapeIdent(cur.id)}`;
+        parts.unshift(part);
+        break;
+      }
+      const parent = cur.parentElement;
+      if (parent) {
+        const siblings = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+        if (siblings.length > 1) {
+          part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
+        }
+      }
+      parts.unshift(part);
+      cur = parent;
+    }
+    return parts.join(" > ");
+  }
+
+  function buildElementPath(el) {
+    if (!el || el.nodeType !== 1) return null;
+    const segments = [];
+    let cur = el;
+    while (cur) {
+      const root = cur.getRootNode();
+      const seg = buildSingleRootSelector(cur, root === document ? document : root);
+      if (!seg) return null;
+      segments.unshift(seg);
+      if (root instanceof ShadowRoot && root.host) {
+        cur = root.host;
+      } else {
+        break;
+      }
+    }
+    return segments.length === 1 ? segments[0] : segments;
+  }
+
+  function resolveElementPath(path) {
+    if (!path) return null;
+    const segments = Array.isArray(path) ? path : [path];
+    let root = document;
+    let found = null;
+    for (let i = 0; i < segments.length; i++) {
+      try {
+        found = root.querySelector(segments[i]);
+      } catch {
+        return null;
+      }
+      if (!found) return null;
+      if (i < segments.length - 1) {
+        if (!found.shadowRoot) return null;
+        root = found.shadowRoot;
+      }
+    }
+    return found;
+  }
 
   function isVisible(el) {
     if (!el || el.disabled || el.readOnly) return false;
@@ -64,12 +255,25 @@
     return { singleOtp, splitBoxes: oneCharBoxes.length >= 4 && oneCharBoxes.length <= 8 ? oneCharBoxes : [] };
   }
 
-  function findLoginInputs(root = document) {
-    const pwds = Array.from(root.querySelectorAll('input[type="password"]')).filter(isVisible);
-    const pwdInput = pwds[0] || null;
+  function findLoginInputs(root = document, anchorEl = null) {
+    let userInput = null;
+    let pwdInput = null;
 
-    const userCandidates = Array.from(
-      root.querySelectorAll('input[type="email"], input[type="text"], input[type="tel"], input:not([type])')
+    if (activeFieldMapping) {
+      const mappedPwd = resolveElementPath(activeFieldMapping.pwdSelector);
+      const mappedUser = resolveElementPath(activeFieldMapping.userSelector);
+      if (mappedPwd && isVisible(mappedPwd)) pwdInput = mappedPwd;
+      if (mappedUser && isVisible(mappedUser)) userInput = mappedUser;
+    }
+
+    const pwds = querySelectorAllDeep('input[type="password"]', root).filter(isVisible);
+    if (!pwdInput) {
+      pwdInput = anchorEl && anchorEl.type === "password" && isVisible(anchorEl) ? anchorEl : pwds[0] || null;
+    }
+
+    const userCandidates = querySelectorAllDeep(
+      'input[type="email"], input[type="text"], input[type="tel"], input:not([type])',
+      root
     ).filter((el) => {
       if (!isVisible(el)) return false;
       const hint = inputHintText(el);
@@ -77,28 +281,42 @@
       return true;
     });
 
-    let userInput = null;
-    if (pwdInput) {
-      const form = pwdInput.closest("form");
-      if (form) {
-        userInput = userCandidates.find((el) => form.contains(el)) || null;
-      }
-      if (!userInput) {
-        const pwdRect = pwdInput.getBoundingClientRect();
+    if (!userInput && anchorEl && anchorEl.tagName === "INPUT" && anchorEl.type !== "password" && isVisible(anchorEl)) {
+      userInput = anchorEl;
+    }
+
+    if (!userInput) {
+      if (pwdInput) {
+        const form = pwdInput.closest("form");
+        if (form) {
+          const formUsers = userCandidates.filter((el) => form.contains(el));
+          userInput = formUsers[formUsers.length - 1] || null;
+        }
+        if (!userInput) {
+          const pwdRect = pwdInput.getBoundingClientRect();
+          const nearby = userCandidates
+            .filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.top <= pwdRect.bottom + 24 && Math.abs(r.left - pwdRect.left) < 260 && pwdRect.top - r.top < 360;
+            })
+            .sort((a, b) => {
+              const da = Math.abs(pwdRect.top - a.getBoundingClientRect().top);
+              const db = Math.abs(pwdRect.top - b.getBoundingClientRect().top);
+              return da - db;
+            });
+          userInput =
+            nearby[0] ||
+            (lastFocusedUserInput && isVisible(lastFocusedUserInput) ? lastFocusedUserInput : null) ||
+            userCandidates.find((el) => /user|email|account|login|phone|账号|邮箱|手机/.test(inputHintText(el))) ||
+            null;
+        }
+      } else {
         userInput =
           userCandidates.find((el) => {
-            const r = el.getBoundingClientRect();
-            return r.top <= pwdRect.bottom + 20 && Math.abs(r.left - pwdRect.left) < 220;
-          }) ||
-          userCandidates[0] ||
-          null;
+            const hint = inputHintText(el);
+            return /user|email|account|login|phone|账号|邮箱|手机/.test(hint);
+          }) || null;
       }
-    } else {
-      userInput =
-        userCandidates.find((el) => {
-          const hint = inputHintText(el);
-          return /user|email|account|login|phone|账号|邮箱|手机/.test(hint);
-        }) || null;
     }
 
     return { userInput, pwdInput };
@@ -114,14 +332,34 @@
     } else {
       el.value = value;
     }
-    el.dispatchEvent(new Event("input", { bubbles: true }));
+    try {
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: value }));
+    } catch {
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }
     el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.dispatchEvent(new Event("blur", { bubbles: true }));
   }
 
-  function fillCredential(account, password) {
-    const { userInput, pwdInput } = findLoginInputs();
-    if (userInput && account) setNativeValue(userInput, account);
-    if (pwdInput && password) setNativeValue(pwdInput, password);
+  function fillCredential(account, password, anchorEl = null) {
+    const { userInput, pwdInput } = findLoginInputs(document, anchorEl);
+    if (userInput && account) {
+      setNativeValue(userInput, account);
+    }
+    if (pwdInput && password) {
+      const delay = userInput && account ? 35 : 0;
+      setTimeout(() => setNativeValue(pwdInput, password), delay);
+    }
+    if (!activeFieldMapping && (userInput || pwdInput)) {
+      const uSel = userInput ? buildElementPath(userInput) : null;
+      const pSel = pwdInput ? buildElementPath(pwdInput) : null;
+      if (uSel || pSel) {
+        saveFieldMapping(location.hostname, {
+          ...(uSel ? { userSelector: uSel } : {}),
+          ...(pSel ? { pwdSelector: pSel } : {})
+        }).catch(() => {});
+      }
+    }
   }
 
   function fillTotpCode(code) {
@@ -345,38 +583,110 @@
     } else {
       for (const item of items) {
         if (mode === "otp" && !item.totp_code) continue;
-        const row = document.createElement("button");
-        row.type = "button";
+        const row = document.createElement("div");
         row.style.cssText = `
-          display:flex;flex-direction:column;align-items:flex-start;width:100%;
-          border:none;background:transparent;padding:7px 8px;border-radius:7px;
-          cursor:pointer;text-align:left;
+          display:flex;align-items:center;justify-content:space-between;gap:6px;
+          width:100%;padding:5px 6px;border-radius:7px;box-sizing:border-box;
         `;
         row.onmouseenter = () => (row.style.background = "#eff6ff");
         row.onmouseleave = () => (row.style.background = "transparent");
 
+        const fillArea = document.createElement("button");
+        fillArea.type = "button";
+        fillArea.style.cssText = `
+          flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;
+          border:none;background:transparent;padding:2px;cursor:pointer;text-align:left;
+        `;
+
         const t = document.createElement("div");
         t.textContent = item.title || location.hostname;
-        t.style.cssText = "font-size:13px;font-weight:600;color:#0f172a;";
+        t.style.cssText = "font-size:13px;font-weight:600;color:#0f172a;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
         const s = document.createElement("div");
         s.textContent =
           mode === "otp"
             ? `${item.account} · 2FA: ${item.totp_code}`
             : item.account + (item.totp_code ? ` · 2FA: ${item.totp_code}` : "");
-        s.style.cssText = "font-size:11px;color:#64748b;margin-top:2px;";
+        s.style.cssText = "font-size:11px;color:#64748b;margin-top:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
 
-        row.appendChild(t);
-        row.appendChild(s);
-        row.onclick = () => {
+        fillArea.appendChild(t);
+        fillArea.appendChild(s);
+        fillArea.onclick = () => {
           if (mode === "otp") {
             fillTotpCode(item.totp_code);
           } else {
-            fillCredential(item.account, item.password);
+            fillCredential(item.account, item.password, anchorEl);
           }
           closeDropdown();
         };
+        row.appendChild(fillArea);
+
+        const copyBtns = document.createElement("div");
+        copyBtns.style.cssText = "display:flex;gap:3px;flex-shrink:0;";
+        const mkCopyBtn = (label, value, title) => {
+          const cb = document.createElement("button");
+          cb.type = "button";
+          cb.textContent = label;
+          cb.title = title;
+          cb.style.cssText = `
+            padding:3px 6px;border-radius:5px;border:1px solid #cbd5e1;
+            background:#ffffff;color:#334155;font-size:10px;font-weight:600;cursor:pointer;
+          `;
+          cb.onclick = async (ev) => {
+            ev.stopPropagation();
+            await navigator.clipboard.writeText(value || "");
+            const old = cb.textContent;
+            cb.textContent = "✓";
+            cb.style.color = "#16a34a";
+            cb.style.borderColor = "#86efac";
+            setTimeout(() => {
+              cb.textContent = old;
+              cb.style.color = "#334155";
+              cb.style.borderColor = "#cbd5e1";
+            }, 1100);
+          };
+          return cb;
+        };
+        if (mode === "otp") {
+          copyBtns.appendChild(mkCopyBtn("复制码", item.totp_code, "复制 2FA 动态码"));
+        } else {
+          if (item.account) copyBtns.appendChild(mkCopyBtn("账号", item.account, "复制账号"));
+          if (item.password) copyBtns.appendChild(mkCopyBtn("密码", item.password, "复制密码"));
+          if (item.totp_code) copyBtns.appendChild(mkCopyBtn("2FA", item.totp_code, "复制 2FA 动态码"));
+        }
+        row.appendChild(copyBtns);
         box.appendChild(row);
       }
+    }
+
+    if (mode !== "otp") {
+      const footer = document.createElement("div");
+      footer.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;padding:6px 4px 2px;border-top:1px solid #f1f5f9;";
+      const pickBtn = document.createElement("button");
+      pickBtn.type = "button";
+      pickBtn.textContent = "🎯 定位账号/密码框";
+      pickBtn.style.cssText =
+        "border:none;background:#eff6ff;color:#1d4ed8;font-size:11px;font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer;";
+      pickBtn.onclick = () => {
+        closeDropdown();
+        startFieldPicker();
+      };
+      footer.appendChild(pickBtn);
+
+      if (activeFieldMapping?.pattern) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.textContent = `清除(${activeFieldMapping.pattern})`;
+        clearBtn.title = "清除已记忆的控件位置";
+        clearBtn.style.cssText =
+          "border:none;background:transparent;color:#64748b;font-size:10px;cursor:pointer;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+        clearBtn.onclick = async () => {
+          await deleteFieldMapping(activeFieldMapping.pattern);
+          closeDropdown();
+        };
+        footer.appendChild(clearBtn);
+      }
+      box.appendChild(footer);
     }
 
     document.body.appendChild(box);
@@ -460,6 +770,191 @@
         }
       );
     });
+  }
+
+  function startFieldPicker() {
+    if (window.top !== window && querySelectorAllDeep("input").length === 0) {
+      return;
+    }
+    const oldBar = document.getElementById("av-picker-bar");
+    if (oldBar) oldBar.remove();
+
+    let step = "user"; // "user" -> "pwd" -> "confirm"
+    let pickedUserSel = null;
+    let pickedPwdSel = null;
+    let hoveredEl = null;
+    let prevOutline = "";
+
+    const bar = document.createElement("div");
+    bar.id = "av-picker-bar";
+    bar.style.cssText = `
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 2147483647;
+      background: #0f172a;
+      color: #ffffff;
+      padding: 10px 14px;
+      border-radius: 12px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.35);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      max-width: 92vw;
+    `;
+    (document.body || document.documentElement).appendChild(bar);
+
+    const cleanup = () => {
+      document.removeEventListener("mouseover", onOver, true);
+      document.removeEventListener("click", onClick, true);
+      if (hoveredEl) {
+        hoveredEl.style.outline = prevOutline;
+        hoveredEl = null;
+      }
+      bar.remove();
+    };
+
+    const renderBar = () => {
+      bar.innerHTML = "";
+      if (step === "user" || step === "pwd") {
+        const tip = document.createElement("span");
+        tip.textContent =
+          step === "user"
+            ? "🎯 第 1/2 步：请点击网页上的【账号 / 邮箱】输入框"
+            : "🔑 第 2/2 步：请点击网页上的【密码】输入框";
+        bar.appendChild(tip);
+
+        const skipBtn = document.createElement("button");
+        skipBtn.type = "button";
+        skipBtn.textContent = step === "user" ? "跳过账号框" : "仅保存账号框";
+        skipBtn.style.cssText =
+          "padding:4px 9px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#e2e8f0;font-size:11px;cursor:pointer;";
+        skipBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (step === "user") {
+            step = "pwd";
+            renderBar();
+          } else {
+            step = "confirm";
+            renderBar();
+          }
+        };
+        bar.appendChild(skipBtn);
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "取消";
+        cancelBtn.style.cssText =
+          "padding:4px 9px;border-radius:6px;border:none;background:#ef4444;color:#fff;font-size:11px;cursor:pointer;";
+        cancelBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          cleanup();
+        };
+        bar.appendChild(cancelBtn);
+      } else {
+        document.removeEventListener("mouseover", onOver, true);
+        document.removeEventListener("click", onClick, true);
+        if (hoveredEl) {
+          hoveredEl.style.outline = prevOutline;
+          hoveredEl = null;
+        }
+        const host = location.hostname.toLowerCase().replace(/^www\./, "");
+        const reg = registrableDomain(host);
+        const wildcardDefault = reg && reg !== host ? `*.${reg}` : `*.${host}`;
+
+        const label = document.createElement("span");
+        label.textContent = "生效域名：";
+        bar.appendChild(label);
+
+        const patternInput = document.createElement("input");
+        patternInput.type = "text";
+        patternInput.value = host;
+        patternInput.style.cssText =
+          "width:170px;padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#fff;font-size:11px;font-family:monospace;outline:none;";
+        bar.appendChild(patternInput);
+
+        const wildBtn = document.createElement("button");
+        wildBtn.type = "button";
+        wildBtn.textContent = `通配 (${wildcardDefault})`;
+        wildBtn.style.cssText =
+          "padding:4px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#93c5fd;font-size:11px;cursor:pointer;";
+        wildBtn.onclick = () => {
+          patternInput.value = wildcardDefault;
+        };
+        bar.appendChild(wildBtn);
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.textContent = "保存定位";
+        saveBtn.style.cssText =
+          "padding:4px 10px;border-radius:6px;border:none;background:#2563eb;color:#fff;font-size:11px;font-weight:600;cursor:pointer;";
+        saveBtn.onclick = async () => {
+          await saveFieldMapping(patternInput.value, {
+            ...(pickedUserSel ? { userSelector: pickedUserSel } : {}),
+            ...(pickedPwdSel ? { pwdSelector: pickedPwdSel } : {})
+          });
+          scanAndHook();
+          cleanup();
+        };
+        bar.appendChild(saveBtn);
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "取消";
+        cancelBtn.style.cssText =
+          "padding:4px 8px;border-radius:6px;border:none;background:#334155;color:#cbd5e1;font-size:11px;cursor:pointer;";
+        cancelBtn.onclick = cleanup;
+        bar.appendChild(cancelBtn);
+      }
+    };
+
+    const resolveEditableTarget = (ev) => {
+      const raw = ev.composedPath ? ev.composedPath()[0] : ev.target;
+      if (!raw || bar.contains(raw)) return null;
+      if (raw.tagName === "INPUT" || raw.tagName === "TEXTAREA" || raw.isContentEditable) {
+        return raw;
+      }
+      if (typeof raw.querySelector === "function") {
+        const inner = raw.querySelector('input:not([type="hidden"]):not([type="submit"]):not([type="button"])');
+        if (inner && isVisible(inner)) return inner;
+      }
+      return null;
+    };
+
+    const onOver = (ev) => {
+      const target = resolveEditableTarget(ev);
+      if (!target) return;
+      if (hoveredEl && hoveredEl !== target) {
+        hoveredEl.style.outline = prevOutline;
+      }
+      hoveredEl = target;
+      prevOutline = target.style.outline || "";
+      target.style.outline = "2px dashed #2563eb";
+    };
+
+    const onClick = (ev) => {
+      const target = resolveEditableTarget(ev);
+      if (!target) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const sel = buildElementPath(target);
+      if (step === "user") {
+        pickedUserSel = sel;
+        step = "pwd";
+        renderBar();
+      } else if (step === "pwd") {
+        pickedPwdSel = sel;
+        step = "confirm";
+        renderBar();
+      }
+    };
+
+    document.addEventListener("mouseover", onOver, true);
+    document.addEventListener("click", onClick, true);
+    renderBar();
   }
 
   function closeTotpMiniWindow(dismiss = false) {
@@ -1122,6 +1617,20 @@
     }
   });
 
+  document.addEventListener(
+    "focusin",
+    (ev) => {
+      const target = ev.composedPath ? ev.composedPath()[0] : ev.target;
+      if (target && target.tagName === "INPUT" && target.type !== "password" && isVisible(target)) {
+        const hint = inputHintText(target);
+        if (!/captcha|verify|code|search|otp|totp|2fa|验证码|动态码|搜索/.test(hint)) {
+          lastFocusedUserInput = target;
+        }
+      }
+    },
+    true
+  );
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "FILL_FROM_POPUP") {
       fillCredential(msg.account, msg.password);
@@ -1129,10 +1638,23 @@
     } else if (msg.type === "FILL_TOTP_FROM_POPUP") {
       const ok = fillTotpCode(msg.code);
       sendResponse({ ok });
+    } else if (msg.type === "START_FIELD_PICKER") {
+      startFieldPicker();
+      sendResponse({ ok: true });
     }
   });
 
-  scanAndHook();
+  if (chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.av_field_mappings) {
+        refreshActiveFieldMapping().then(() => scanAndHook());
+      }
+    });
+  }
+
+  refreshActiveFieldMapping().then(() => {
+    scanAndHook();
+  });
   const obs = new MutationObserver(() => scanAndHook());
   obs.observe(document.documentElement, { childList: true, subtree: true });
 })();

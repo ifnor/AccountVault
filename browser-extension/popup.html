@@ -131,7 +131,10 @@
         <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         <input id="search-input" type="text" class="search" placeholder="搜索全部账号 / 网站..." />
       </div>
-      <div id="section-label" class="section-label">当前网站匹配</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <div id="section-label" class="section-label" style="margin-bottom:0;">当前网站匹配</div>
+        <button id="pick-fields-btn" type="button" class="btn" style="padding:3px 8px;font-size:11px;" title="在当前网页手动指定账号与密码输入框位置">🎯 定位控件</button>
+      </div>
       <div id="list" class="list"></div>
     </div>
   </div>

@@ -253,10 +253,62 @@ fn extract_host(raw_url: &str) -> String {
     let without_scheme = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("*://"))
         .unwrap_or(&trimmed);
     let host_port = without_scheme.split('/').next().unwrap_or("");
     let host = host_port.split(':').next().unwrap_or("");
     host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+fn split_url_patterns(raw: &str) -> Vec<String> {
+    raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(extract_host)
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn host_pattern_matches(pattern_host: &str, target_host: &str) -> bool {
+    if pattern_host.is_empty() || target_host.is_empty() || pattern_host == "*" {
+        return false;
+    }
+    if pattern_host.contains('*') {
+        if let Some(suffix) = pattern_host.strip_prefix("*.") {
+            if suffix.is_empty() {
+                return false;
+            }
+            return target_host == suffix || target_host.ends_with(&format!(".{}", suffix));
+        }
+        return wildcard_match(pattern_host, target_host);
+    }
+    hosts_match(pattern_host, target_host)
 }
 
 fn known_platform_domain(title: &str) -> Option<&'static str> {
@@ -327,9 +379,10 @@ fn domain_matches(record: &AccountRecord, target_host: &str) -> bool {
     if target_host.is_empty() {
         return false;
     }
-    let rec_host = extract_host(&record.login_url);
-    if hosts_match(&rec_host, target_host) {
-        return true;
+    for rec_host in split_url_patterns(&record.login_url) {
+        if host_pattern_matches(&rec_host, target_host) {
+            return true;
+        }
     }
     for pk in &record.passkeys {
         let pk_host = extract_host(&pk.rp_id);
@@ -908,4 +961,23 @@ fn url_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wildcard_and_multi_domain_matching() {
+        let rec = AccountRecord {
+            title: "Corp SSO".to_string(),
+            login_url: "https://*.auth.example.com, sso-*.partner.cn; portal.internal.net".to_string(),
+            ..Default::default()
+        };
+        assert!(domain_matches(&rec, "us.auth.example.com"));
+        assert!(domain_matches(&rec, "auth.example.com"));
+        assert!(domain_matches(&rec, "sso-east.partner.cn"));
+        assert!(domain_matches(&rec, "login.portal.internal.net"));
+        assert!(!domain_matches(&rec, "evil-example.com"));
+    }
 }

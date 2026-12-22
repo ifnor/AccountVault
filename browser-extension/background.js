@@ -246,10 +246,35 @@ async function callBridge(path, options = {}) {
 function extractHost(rawUrl) {
   const t = (rawUrl || "").trim().toLowerCase();
   if (!t) return "";
-  const noScheme = t.replace(/^https?:\/\//, "");
+  const noScheme = t.replace(/^(?:https?|\*):\/\//, "");
   const hostPort = noScheme.split("/")[0] || "";
   const host = hostPort.split(":")[0] || "";
   return host.replace(/^www\./, "");
+}
+
+function splitUrlPatterns(raw) {
+  return (raw || "")
+    .split(/[\s,;]+/)
+    .map(extractHost)
+    .filter(Boolean);
+}
+
+function wildcardMatch(pattern, text) {
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(text);
+}
+
+function hostPatternMatches(patternHost, targetHost) {
+  if (!patternHost || !targetHost || patternHost === "*") return false;
+  if (patternHost.includes("*")) {
+    if (patternHost.startsWith("*.")) {
+      const suffix = patternHost.slice(2);
+      if (!suffix) return false;
+      return targetHost === suffix || targetHost.endsWith(`.${suffix}`);
+    }
+    return wildcardMatch(patternHost, targetHost);
+  }
+  return hostsMatch(patternHost, targetHost);
 }
 
 function registrableDomain(host) {
@@ -301,9 +326,10 @@ function hostsMatch(a, b) {
 
 function domainMatches(rec, targetHost) {
   if (!targetHost) return false;
-  const recHost = extractHost(rec.login_url);
-  if (hostsMatch(recHost, targetHost)) {
-    return true;
+  for (const recHost of splitUrlPatterns(rec.login_url)) {
+    if (hostPatternMatches(recHost, targetHost)) {
+      return true;
+    }
   }
   for (const pk of rec.passkeys || []) {
     if (hostsMatch(extractHost(pk.rp_id), targetHost)) return true;

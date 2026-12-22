@@ -46,6 +46,7 @@ const unlockBtn = document.getElementById("unlock-btn");
 const mainPanel = document.getElementById("main-panel");
 const searchInput = document.getElementById("search-input");
 const sectionLabel = document.getElementById("section-label");
+const pickFieldsBtn = document.getElementById("pick-fields-btn");
 const listEl = document.getElementById("list");
 
 let currentTab = null;
@@ -122,6 +123,18 @@ function renderItems(items, emptyText) {
       }
     };
     actions.appendChild(fillBtn);
+
+    if (item.account) {
+      const copyAccBtn = document.createElement("button");
+      copyAccBtn.className = "btn";
+      copyAccBtn.textContent = "复制账号";
+      copyAccBtn.onclick = async () => {
+        await navigator.clipboard.writeText(item.account || "");
+        copyAccBtn.textContent = "已复制";
+        setTimeout(() => (copyAccBtn.textContent = "复制账号"), 1200);
+      };
+      actions.appendChild(copyAccBtn);
+    }
 
     const copyPwdBtn = document.createElement("button");
     copyPwdBtn.className = "btn";
@@ -247,6 +260,42 @@ async function refresh() {
     });
     renderItems(res.items || [], "当前网站暂无匹配账号，可在上方搜索全部账号。");
   }
+}
+
+if (pickFieldsBtn) {
+  pickFieldsBtn.onclick = async () => {
+    if (!currentTab?.id) return;
+    const tabUrl = currentTab.url || "";
+    if (!tabUrl.startsWith("http://") && !tabUrl.startsWith("https://")) {
+      sectionLabel.textContent = "当前页面不支持定位控件（仅支持 http/https 网页）";
+      return;
+    }
+    const sendStart = () =>
+      new Promise((resolve, reject) => {
+        chrome.tabs.sendMessage(currentTab.id, { type: "START_FIELD_PICKER" }, (resp) => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+          } else {
+            resolve(resp);
+          }
+        });
+      });
+    try {
+      await sendStart();
+      window.close();
+    } catch {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: currentTab.id, allFrames: true },
+          files: ["content.js"]
+        });
+        await sendStart();
+        window.close();
+      } catch (err) {
+        sectionLabel.textContent = `无法注入定位器，请刷新网页后重试 (${err?.message || "未授权"})`;
+      }
+    }
+  };
 }
 
 toggleSettingsBtn.onclick = () => {
