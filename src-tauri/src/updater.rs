@@ -1,3 +1,8 @@
+#[cfg(target_os = "android")]
+use crate::in_app_browser::find_app_class;
+#[cfg(target_os = "android")]
+use tauri::Manager;
+
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct ReleaseAsset {
     pub name: String,

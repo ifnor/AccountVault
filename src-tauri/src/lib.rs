@@ -17,7 +17,9 @@ use android_autofill::{consume_android_pending_saves, sync_android_autofill_reco
 use models::{AccountRecord, TotpQrResult, TotpResult};
 use parking_lot::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{Emitter, Manager, State};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::Emitter;
+use tauri::{Manager, State};
 
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 

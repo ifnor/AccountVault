@@ -2,6 +2,8 @@ use crate::models::AccountRecord;
 #[cfg(target_os = "android")]
 use crate::in_app_browser::find_app_class;
 #[cfg(target_os = "android")]
+use crate::models;
+#[cfg(target_os = "android")]
 use crate::vault;
 
 pub fn sync_android_autofill_records(records: &[AccountRecord]) {

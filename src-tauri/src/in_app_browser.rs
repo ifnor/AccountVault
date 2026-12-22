@@ -1,5 +1,7 @@
 use crate::totp;
+#[cfg(not(target_os = "android"))]
 use crate::vault;
+#[cfg(not(target_os = "android"))]
 use tauri::Manager;
 
 #[cfg(target_os = "android")]
