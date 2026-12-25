@@ -223,10 +223,78 @@ jobs:
           path: artifacts/*
           retention-days: 1
 
+  # ==================== 2.5 macOS Desktop (Apple Silicon + Intel) ====================
+  build-macos:
+    name: Build macOS (arm64 & x64 DMG)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Sync version from tag
+        run: |
+          TAG="${{ inputs.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}"
+          if [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            node scripts/sync-version.mjs "$TAG"
+          else
+            node scripts/sync-version.mjs
+          fi
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install dependencies
+        run: |
+          npm config set registry https://registry.npmjs.org/
+          npm install
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Build Tauri Desktop (macOS Apple Silicon arm64)
+        run: npx tauri build --bundles dmg --target aarch64-apple-darwin
+
+      - name: Build Tauri Desktop (macOS Intel x64)
+        run: npx tauri build --bundles dmg --target x86_64-apple-darwin
+
+      - name: Prepare macOS artifacts
+        run: |
+          mkdir -p artifacts
+          ARM_DMG=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name "*.dmg" | head -n 1)
+          X64_DMG=$(find src-tauri/target/x86_64-apple-darwin/release/bundle/dmg -name "*.dmg" | head -n 1)
+          if [ -n "$ARM_DMG" ]; then
+            cp "$ARM_DMG" artifacts/AccountVault_macOS_arm64.dmg
+          fi
+          if [ -n "$X64_DMG" ]; then
+            cp "$X64_DMG" artifacts/AccountVault_macOS_x64.dmg
+          fi
+          ls -lh artifacts
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-binaries
+          path: artifacts/*
+          retention-days: 1
+
   # ==================== 3. Create & Publish GitHub Release ====================
   publish-release:
     name: Create & Publish GitHub Release
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-macos, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -276,6 +344,8 @@ jobs:
             echo "| :--- | :--- | :--- |"
             echo "| **Windows 安装版** | \`AccountVault_${TAG}_Setup.exe\` | NSIS 安装包（推荐） |"
             echo "| **Windows 便携版** | \`AccountVault_${TAG}_Portable.exe\` | 单文件免安装版 |"
+            echo "| **macOS (Apple Silicon)** | \`AccountVault_${TAG}_macOS_arm64.dmg\` | M1/M2/M3/M4 芯片 Mac（首次打开若提示已损坏请执行 \`xattr -cr /Applications/账号管家.app\`） |"
+            echo "| **macOS (Intel)** | \`AccountVault_${TAG}_macOS_x64.dmg\` | Intel 芯片 Mac（首次打开若提示已损坏请执行 \`xattr -cr /Applications/账号管家.app\`） |"
             echo "| **Android 移动端** | \`AccountVault_${TAG}_Android_arm64.apk\` | Android 16+ (\`arm64-v8a\`) |"
             echo "| **浏览器扩展 (CRX)** | \`AccountVault_${TAG}_Browser_Extension.crx\` | Chrome / Edge 开发者模式拖入安装 |"
             echo "| **浏览器扩展 (ZIP)** | \`AccountVault_${TAG}_Browser_Extension.zip\` | 解压后通过“加载已解压的扩展程序”安装 |"
@@ -293,6 +363,8 @@ jobs:
           TAG="${{ steps.tag.outputs.RELEASE_TAG }}"
           [ -f "AccountVault_Setup.exe" ] && mv "AccountVault_Setup.exe" "AccountVault_${TAG}_Setup.exe"
           [ -f "AccountVault_Portable.exe" ] && mv "AccountVault_Portable.exe" "AccountVault_${TAG}_Portable.exe"
+          [ -f "AccountVault_macOS_arm64.dmg" ] && mv "AccountVault_macOS_arm64.dmg" "AccountVault_${TAG}_macOS_arm64.dmg"
+          [ -f "AccountVault_macOS_x64.dmg" ] && mv "AccountVault_macOS_x64.dmg" "AccountVault_${TAG}_macOS_x64.dmg"
           [ -f "AccountVault.apk" ] && mv "AccountVault.apk" "AccountVault_${TAG}_Android_arm64.apk"
           [ -f "AccountVault_Browser_Extension.zip" ] && mv "AccountVault_Browser_Extension.zip" "AccountVault_${TAG}_Browser_Extension.zip"
           [ -f "AccountVault_Browser_Extension.crx" ] && mv "AccountVault_Browser_Extension.crx" "AccountVault_${TAG}_Browser_Extension.crx"

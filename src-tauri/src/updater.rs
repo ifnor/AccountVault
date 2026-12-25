@@ -49,7 +49,15 @@ fn detect_install_type() -> &'static str {
             }
         "portable"
     }
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::consts::ARCH == "aarch64" {
+            "macos_arm64"
+        } else {
+            "macos_x64"
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "macos")))]
     {
         "desktop"
     }
@@ -174,6 +182,9 @@ pub async fn check_github_update(
     let mut setup_url = None;
     let mut portable_url = None;
     let mut apk_url = None;
+    let mut macos_arm64_url = None;
+    let mut macos_x64_url = None;
+    let mut macos_dmg_fallback = None;
 
     if let Some(assets) = json["assets"].as_array() {
         for asset in assets {
@@ -192,6 +203,17 @@ pub async fn check_github_update(
                 let asset_type = if name_lower.ends_with(".apk") {
                     apk_url = Some(browser_url.clone());
                     "apk"
+                } else if name_lower.ends_with(".dmg") {
+                    if name_lower.contains("arm64") || name_lower.contains("aarch64") {
+                        macos_arm64_url = Some(browser_url.clone());
+                        "macos_arm64"
+                    } else if name_lower.contains("x64") || name_lower.contains("x86_64") || name_lower.contains("intel") {
+                        macos_x64_url = Some(browser_url.clone());
+                        "macos_x64"
+                    } else {
+                        macos_dmg_fallback = Some(browser_url.clone());
+                        "macos"
+                    }
                 } else if (name_lower.contains("setup") || name_lower.contains("installer"))
                     && name_lower.ends_with(".exe")
                 {
@@ -222,6 +244,8 @@ pub async fn check_github_update(
     let install_type = detect_install_type();
     let download_url = match install_type {
         "android" => apk_url.clone(),
+        "macos_arm64" => macos_arm64_url.clone().or_else(|| macos_dmg_fallback.clone()),
+        "macos_x64" => macos_x64_url.clone().or_else(|| macos_dmg_fallback.clone()),
         "portable" => portable_url.clone().or_else(|| setup_url.clone()),
         _ => setup_url.clone().or_else(|| portable_url.clone()),
     };
@@ -326,7 +350,8 @@ pub async fn start_auto_update(app: tauri::AppHandle, url: String) -> Result<(),
     let total_bytes = resp.content_length().unwrap_or(0);
     let url_lower = url.to_lowercase();
     let is_apk = url_lower.ends_with(".apk") || url_lower.contains(".apk?");
-    let is_setup = url_lower.contains("setup") || (!url_lower.contains("portable") && !is_apk);
+    let is_dmg = url_lower.ends_with(".dmg") || url_lower.contains(".dmg?");
+    let is_setup = url_lower.contains("setup") || (!url_lower.contains("portable") && !is_apk && !is_dmg);
 
     let temp_dir = {
         #[cfg(target_os = "android")]
@@ -346,6 +371,8 @@ pub async fn start_auto_update(app: tauri::AppHandle, url: String) -> Result<(),
 
     let temp_file_path = if is_apk {
         temp_dir.join("AccountVault_Update.apk")
+    } else if is_dmg {
+        temp_dir.join("AccountVault_Update.dmg")
     } else if is_setup {
         temp_dir.join("AccountVault_Update_Setup.exe")
     } else {
@@ -427,7 +454,15 @@ pub async fn start_auto_update(app: tauri::AppHandle, url: String) -> Result<(),
         install_apk_android(&path_str)?;
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&temp_file_path)
+            .spawn()
+            .map_err(|e| format!("打开 macOS DMG 安装镜像失败: {e}"))?;
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "android", target_os = "macos")))]
     {
         use tauri_plugin_opener::OpenerExt;
         let _ = app.opener().open_url(&url, None::<&str>);

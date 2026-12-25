@@ -82,10 +82,17 @@ export function useUpdater(isMobilePlatform: Ref<boolean>) {
   }
 
   const currentInstallTypeName = computed(() => {
-    if (isMobilePlatform.value || updateResult.value?.current_install_type === "android") {
+    const t = updateResult.value?.current_install_type;
+    if (isMobilePlatform.value || t === "android") {
       return "Android 手机版";
     }
-    if (updateResult.value?.current_install_type === "portable") {
+    if (t === "macos_arm64") {
+      return "macOS (Apple Silicon)";
+    }
+    if (t === "macos_x64") {
+      return "macOS (Intel)";
+    }
+    if (t === "portable") {
       return "Windows 绿色便携版";
     }
     return "Windows 安装版";

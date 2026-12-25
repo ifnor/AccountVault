@@ -614,7 +614,7 @@ function compareSemver(a, b) {
 }
 
 checkUpdateBtn.onclick = async () => {
-  const currentVer = chrome.runtime.getManifest().version || "1.1.8";
+  const currentVer = chrome.runtime.getManifest().version || "1.1.9";
   checkUpdateBtn.disabled = true;
   checkUpdateBtn.textContent = "检查中...";
   updateStatusText.className = "update-text";

@@ -56,6 +56,7 @@ fn is_localhost_callback_url(u: &tauri::Url) -> bool {
     )
 }
 
+#[allow(dead_code)]
 fn is_localhost_callback_str(raw: &str) -> bool {
     if let Ok(u) = tauri::Url::parse(raw) {
         return is_localhost_callback_url(&u);
@@ -63,6 +64,7 @@ fn is_localhost_callback_str(raw: &str) -> bool {
     false
 }
 
+#[allow(dead_code)]
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -71,6 +73,7 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+#[allow(dead_code)]
 fn build_localhost_callback_html(callback_url: &str, account_label: &str) -> String {
     let mut port_str = "本地回环".to_string();
     let mut code_param = String::new();
@@ -1449,6 +1452,8 @@ pub async fn open_in_app_browser(
         let _ = _window.set_focus();
         #[cfg(target_os = "windows")]
         attach_webview2_localhost_interceptor(&_window, display_name, initial_localhost_url);
+        #[cfg(not(target_os = "windows"))]
+        let _ = (&display_name, &initial_localhost_url);
         #[cfg(debug_assertions)]
         _window.open_devtools();
         Ok(())
