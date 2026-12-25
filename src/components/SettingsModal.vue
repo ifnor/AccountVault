@@ -16,6 +16,7 @@ import {
   ShieldAlert
 } from "lucide-vue-next";
 import type { LanPeerConfig, LanSyncStatus } from "../composables/useRemoteControl";
+import type { ParsedReleaseNotes } from "../composables/useUpdater";
 
 defineProps<{
   visible: boolean;
@@ -53,7 +54,7 @@ defineProps<{
   updateResult: any;
   updateError: string;
   currentInstallTypeName: string;
-  parsedReleaseNotes: { title: string; items: Array<{ typeLabel: string; text: string }>; rawText?: string } | null;
+  parsedReleaseNotes: ParsedReleaseNotes | null;
 }>();
 
 const emit = defineEmits<{
@@ -104,6 +105,14 @@ const emit = defineEmits<{
 }>();
 
 const pairingUriInput = ref("");
+const showReleasePackages = ref(false);
+
+function formatReleaseDate(iso?: string) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+}
 </script>
 
 <template>
@@ -580,27 +589,113 @@ const pairingUriInput = ref("");
             </div>
           </div>
 
-          <div v-if="updateResult" class="p-4 bg-white border border-[#dadce0] rounded-2xl space-y-2 text-xs">
+          <div v-if="updateResult" class="p-4 bg-white border border-[#dadce0] rounded-2xl space-y-3 text-xs">
             <div v-if="updateResult.has_update" class="space-y-3">
-              <div class="font-bold text-emerald-900">发现新版本：{{ updateResult.latest_version }} ({{ currentInstallTypeName }})</div>
-              <div class="flex gap-2">
-                <button v-if="!isDownloadingUpdate" @click="emit('start-auto-update')" class="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-semibold cursor-pointer">一键自动更新</button>
-                <button v-if="!isDownloadingUpdate" @click="emit('open-external', updateResult.download_url || updateResult.release_url)" class="px-3 py-2 bg-white border border-emerald-300 text-emerald-800 rounded-xl text-xs cursor-pointer">浏览器下载</button>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-mono font-bold text-xs">
+                    {{ updateResult.latest_version }}
+                  </span>
+                  <span class="font-bold text-[#202124]">发现新版本</span>
+                  <span class="px-2 py-0.5 rounded-md bg-[#f1f3f4] text-[#5f6368] text-[10px] font-medium">
+                    {{ currentInstallTypeName }}
+                  </span>
+                </div>
+                <span v-if="formatReleaseDate(updateResult.published_at)" class="text-[11px] text-[#80868b]">
+                  发布于 {{ formatReleaseDate(updateResult.published_at) }}
+                </span>
               </div>
-              <div v-if="isDownloadingUpdate" class="space-y-1">
-                <div class="text-xs text-emerald-800">{{ downloadStatusText }} ({{ downloadProgress }}%)</div>
+
+              <div class="flex flex-wrap gap-2">
+                <button v-if="!isDownloadingUpdate" @click="emit('start-auto-update')" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold cursor-pointer shadow-2xs">
+                  ⚡ 一键自动更新
+                </button>
+                <button v-if="!isDownloadingUpdate" @click="emit('open-external', updateResult.download_url || updateResult.release_url)" class="px-3.5 py-2 bg-white hover:bg-[#f8fafd] border border-[#dadce0] text-[#3c4043] rounded-xl text-xs font-medium cursor-pointer">
+                  浏览器下载
+                </button>
+                <button v-if="!isDownloadingUpdate && updateResult.release_url" @click="emit('open-external', updateResult.release_url)" class="px-3 py-2 text-[#1a73e8] hover:underline text-xs cursor-pointer">
+                  查看 GitHub Release
+                </button>
+              </div>
+
+              <div v-if="isDownloadingUpdate" class="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-1.5">
+                <div class="flex items-center justify-between text-xs text-emerald-900 font-medium">
+                  <span>{{ downloadStatusText }}</span>
+                  <span class="font-mono font-bold">{{ downloadProgress }}%</span>
+                </div>
                 <div class="w-full h-2 bg-emerald-100 rounded-full overflow-hidden">
-                  <div class="h-full bg-emerald-600" :style="{ width: `${downloadProgress}%` }"></div>
+                  <div class="h-full bg-emerald-600 transition-all duration-200" :style="{ width: `${downloadProgress}%` }"></div>
                 </div>
               </div>
-              <div v-if="parsedReleaseNotes" class="p-3 bg-[#f8fafd] rounded-xl text-[11px] space-y-1">
-                <div class="font-bold">{{ parsedReleaseNotes.title }}</div>
-                <div v-for="(item, idx) in parsedReleaseNotes.items" :key="idx">• [{{ item.typeLabel }}] {{ item.text }}</div>
-              </div>
             </div>
-            <div v-else class="flex items-center gap-2 text-emerald-700 font-semibold">
-              <CheckCircle2 class="w-4 h-4" />
-              <span>当前已是最新版本 ({{ updateResult.current_version }})</span>
+
+            <div v-else class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-emerald-700 font-semibold">
+                <CheckCircle2 class="w-4 h-4 flex-shrink-0" />
+                <span>当前已是最新版本 (v{{ updateResult.current_version }})</span>
+              </div>
+              <span v-if="formatReleaseDate(updateResult.published_at)" class="text-[11px] text-[#80868b]">
+                {{ formatReleaseDate(updateResult.published_at) }}
+              </span>
+            </div>
+
+            <!-- 美化解析后的更新日志卡片 -->
+            <div v-if="parsedReleaseNotes && (parsedReleaseNotes.items.length > 0 || parsedReleaseNotes.rawText)" class="pt-3 border-t border-[#f1f3f4] space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-[#202124]">{{ parsedReleaseNotes.title }}</span>
+                <span v-if="parsedReleaseNotes.items.length > 0" class="text-[10px] text-[#80868b] font-mono">
+                  共 {{ parsedReleaseNotes.items.length }} 项更新
+                </span>
+              </div>
+
+              <div v-if="parsedReleaseNotes.items.length > 0" class="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                <div
+                  v-for="(item, idx) in parsedReleaseNotes.items"
+                  :key="idx"
+                  class="flex items-start gap-2 p-2 bg-[#f8fafd] rounded-xl border border-[#dadce0]/60 leading-relaxed"
+                >
+                  <span :class="['px-1.5 py-0.5 rounded-md border text-[10px] font-semibold flex-shrink-0 mt-0.5', item.typeColor]">
+                    {{ item.typeLabel }}
+                  </span>
+                  <div class="min-w-0 flex-1 text-[11.5px] text-[#202124] break-words">
+                    <span v-if="item.scopeLabel" class="inline-block mr-1.5 px-1.5 py-0.2 bg-white border border-[#dadce0] rounded text-[10px] font-mono text-[#5f6368]">
+                      {{ item.scopeLabel }}
+                    </span>
+                    <template v-for="(seg, sIdx) in item.segments" :key="sIdx">
+                      <strong v-if="seg.kind === 'bold'" class="font-semibold text-[#202124]">{{ seg.value }}</strong>
+                      <code v-else-if="seg.kind === 'code'" class="px-1 py-0.5 mx-0.5 bg-white border border-[#dadce0]/80 rounded text-[10.5px] font-mono text-[#1a73e8]">{{ seg.value }}</code>
+                      <span v-else>{{ seg.value }}</span>
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <div v-else-if="parsedReleaseNotes.rawText" class="p-3 bg-[#f8fafd] rounded-xl text-[11px] text-[#3c4043] whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
+                {{ parsedReleaseNotes.rawText }}
+              </div>
+
+              <div v-if="parsedReleaseNotes.packages.length > 0" class="pt-1">
+                <button
+                  type="button"
+                  @click="showReleasePackages = !showReleasePackages"
+                  class="text-[11px] text-[#1a73e8] hover:underline font-medium cursor-pointer"
+                >
+                  {{ showReleasePackages ? '收起各平台安装包清单' : `查看全部 ${parsedReleaseNotes.packages.length} 个平台安装包说明` }}
+                </button>
+                <div v-if="showReleasePackages" class="mt-2 space-y-1.5">
+                  <div
+                    v-for="(pkgRow, pIdx) in parsedReleaseNotes.packages"
+                    :key="pIdx"
+                    class="p-2 bg-[#f8fafd] rounded-xl border border-[#dadce0]/60 text-[11px]"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-semibold text-[#202124]">{{ pkgRow.platform }}</span>
+                      <code class="text-[10px] font-mono text-[#1a73e8] truncate">{{ pkgRow.filename }}</code>
+                    </div>
+                    <div v-if="pkgRow.desc" class="text-[10.5px] text-[#5f6368] mt-0.5">{{ pkgRow.desc }}</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
           <div v-else-if="updateError" class="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700">{{ updateError }}</div>

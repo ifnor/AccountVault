@@ -28,6 +28,11 @@ export interface UpdateInfo {
 
 export type UpdateMirror = "gh-proxy" | "ghproxy" | "official";
 
+export interface InlineSegment {
+  kind: "text" | "bold" | "code";
+  value: string;
+}
+
 export interface ParsedChangelogItem {
   type: string;
   typeLabel: string;
@@ -35,12 +40,51 @@ export interface ParsedChangelogItem {
   scope?: string;
   scopeLabel?: string;
   text: string;
+  segments: InlineSegment[];
+}
+
+export interface ParsedPackageRow {
+  platform: string;
+  filename: string;
+  desc: string;
 }
 
 export interface ParsedReleaseNotes {
   title: string;
   items: ParsedChangelogItem[];
+  packages: ParsedPackageRow[];
   rawText?: string;
+}
+
+function parseInlineMarkdown(text: string): InlineSegment[] {
+  const segments: InlineSegment[] = [];
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ kind: "text", value: text.slice(lastIndex, match.index) });
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      segments.push({ kind: "bold", value: token.slice(2, -2) });
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      segments.push({ kind: "code", value: token.slice(1, -1) });
+    }
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    segments.push({ kind: "text", value: text.slice(lastIndex) });
+  }
+  return segments.length > 0 ? segments : [{ kind: "text", value: text }];
+}
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
 }
 
 export function useUpdater(isMobilePlatform: Ref<boolean>) {
@@ -104,18 +148,50 @@ export function useUpdater(isMobilePlatform: Ref<boolean>) {
 
     const lines = raw.split(/\r?\n/);
     let title = "🚀 本次更新内容";
+    let inPackageSection = false;
     const items: ParsedChangelogItem[] = [];
+    const packages: ParsedPackageRow[] = [];
 
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
 
+      // 忽略 Markdown 分割线
+      if (/^[-*_]{3,}$/.test(trimmed)) continue;
+
+      // 标题行
       const headerMatch = trimmed.match(/^#{1,6}\s*(.*)$/);
       if (headerMatch) {
         const headerText = headerMatch[1].trim();
-        if (headerText) title = headerText;
+        if (headerText.includes("安装包") || headerText.includes("下载")) {
+          inPackageSection = true;
+        } else if (headerText && !inPackageSection) {
+          title = headerText;
+        }
         continue;
       }
+
+      // Markdown 表格行（如安装包下载指南）
+      if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+        const cols = trimmed
+          .slice(1, -1)
+          .split("|")
+          .map((c) => c.trim());
+        // 跳过表头对齐行 | :--- | :--- |
+        if (cols.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+        // 跳过表头行
+        if (cols[0]?.includes("平台") && cols[1]?.includes("文件")) continue;
+        if (cols.length >= 2) {
+          packages.push({
+            platform: stripInlineMarkdown(cols[0] || ""),
+            filename: stripInlineMarkdown(cols[1] || ""),
+            desc: stripInlineMarkdown(cols[2] || "")
+          });
+        }
+        continue;
+      }
+
+      if (inPackageSection) continue;
 
       const content = trimmed.replace(/^[\*\-\•\+]\s+/, "").trim();
       if (!content) continue;
@@ -135,37 +211,49 @@ export function useUpdater(isMobilePlatform: Ref<boolean>) {
         } else if (rawType === "fix") {
           typeLabel = "修复";
           typeColor = "bg-amber-50 text-amber-700 border-amber-200";
+        } else if (rawType === "security" || rawType === "sec") {
+          typeLabel = "安全";
+          typeColor = "bg-rose-50 text-rose-700 border-rose-200";
         } else if (rawType === "perf") {
           typeLabel = "性能";
           typeColor = "bg-teal-50 text-teal-700 border-teal-200";
         } else if (rawType === "refactor") {
           typeLabel = "重构";
           typeColor = "bg-purple-50 text-purple-700 border-purple-200";
+        } else if (rawType === "ci" || rawType === "build") {
+          typeLabel = "构建";
+          typeColor = "bg-indigo-50 text-indigo-700 border-indigo-200";
+        } else if (rawType === "docs" || rawType === "chore" || rawType === "style") {
+          typeLabel = "维护";
+          typeColor = "bg-slate-100 text-slate-600 border-slate-200";
         }
 
+        const displayText = message || content;
         items.push({
           type: rawType,
           typeLabel,
           typeColor,
           scope: rawScope,
           scopeLabel: rawScope || undefined,
-          text: message || content
+          text: displayText,
+          segments: parseInlineMarkdown(displayText)
         });
       } else {
         items.push({
           type: "other",
           typeLabel: "详情",
-          typeColor: "bg-slate-50 text-slate-600 border-slate-200",
-          text: content
+          typeColor: "bg-slate-100 text-slate-600 border-slate-200",
+          text: content,
+          segments: parseInlineMarkdown(content)
         });
       }
     }
 
-    if (items.length === 0) {
-      return { title, items: [], rawText: raw };
+    if (items.length === 0 && packages.length === 0) {
+      return { title, items: [], packages: [], rawText: raw };
     }
 
-    return { title, items };
+    return { title, items, packages };
   });
 
   async function checkForUpdates(silent = false) {

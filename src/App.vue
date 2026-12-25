@@ -56,7 +56,7 @@ import { analyzePasswordHealth } from "./utils/passwordHealth";
 import { generateEmergencyKitHtml } from "./utils/emergencyKit";
 import { useRemoteControl } from "./composables/useRemoteControl";
 
-const appVersion = ref(pkg.version || "1.1.9");
+const appVersion = ref(pkg.version || "1.1.10");
 const { toasts, notify } = useToast();
 const { confirmState } = useConfirm();
 const {
