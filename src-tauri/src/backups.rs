@@ -72,6 +72,9 @@ fn validate_backup_filename(filename: &str) -> Result<&str, String> {
     if trimmed.is_empty() {
         return Err("备份文件名不能为空".to_string());
     }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") || trimmed.contains(':') {
+        return Err(format!("非法的备份文件名（禁止包含路径分隔符或穿越符号）: {filename}"));
+    }
     let path = Path::new(trimmed);
     let mut comps = path.components();
     match (comps.next(), comps.next()) {

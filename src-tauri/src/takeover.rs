@@ -63,6 +63,7 @@ mod takeover_engine {
         Some(unescaped)
     }
 
+    #[cfg(target_os = "windows")]
     pub fn set_captured_url(url: String) {
         if let Ok(mut guard) = CAPTURED_TAKEOVER_URL.lock()
             && guard.is_none() {
