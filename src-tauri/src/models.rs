@@ -23,6 +23,24 @@ pub struct PasskeyCredential {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct CustomField {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct PasswordHistoryEntry {
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub changed_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct AccountRecord {
     pub id: String,
     /// 平台 / 服务名称（例如：GitHub、OpenAI、Steam、Google、招商银行）
@@ -72,6 +90,10 @@ pub struct AccountRecord {
     pub deleted_at: Option<i64>,
     #[serde(default)]
     pub passkeys: Vec<PasskeyCredential>,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomField>,
+    #[serde(default)]
+    pub password_history: Vec<PasswordHistoryEntry>,
     #[serde(flatten)]
     pub extra: HashMap<String, String>,
 }

@@ -24,7 +24,7 @@ android {
         minSdk = 36
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.1.7")
+        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.1.8")
     }
     signingConfigs {
         create("release") {

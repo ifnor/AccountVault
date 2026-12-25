@@ -42,3 +42,90 @@ html, body, #app {
 ::-webkit-scrollbar-thumb:hover {
   background: #bdc1c6;
 }
+
+/* ==================== DARK MODE ==================== */
+html.dark {
+  color-scheme: dark;
+}
+html.dark body,
+html.dark #app {
+  background-color: #0f172a;
+  color: #e2e8f0;
+}
+html.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Base surface overrides for Tailwind light utility classes */
+html.dark .bg-white {
+  background-color: #1e293b !important;
+}
+html.dark .bg-white\/80,
+html.dark .bg-white\/70,
+html.dark .bg-white\/60 {
+  background-color: rgba(30, 41, 59, 0.85) !important;
+}
+html.dark .bg-\[\#f8fafd\],
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/80 {
+  background-color: #0f172a !important;
+}
+html.dark .bg-\[\#f1f3f4\],
+html.dark .bg-slate-100 {
+  background-color: #1e293b !important;
+}
+html.dark .bg-\[\#edf2fa\],
+html.dark .bg-\[\#e8f0fe\] {
+  background-color: #172554 !important;
+}
+html.dark .hover\:bg-\[\#e8eaed\]:hover,
+html.dark .hover\:bg-\[\#f1f3f4\]:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-white\/70:hover,
+html.dark .hover\:bg-white\/80:hover {
+  background-color: #334155 !important;
+}
+
+/* Text color overrides */
+html.dark .text-\[\#1f1f1f\],
+html.dark .text-\[\#202124\],
+html.dark .text-\[\#3c4043\],
+html.dark .text-\[\#444746\],
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+html.dark .text-\[\#5f6368\],
+html.dark .text-slate-600 {
+  color: #94a3b8 !important;
+}
+html.dark .text-\[\#80868b\],
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #64748b !important;
+}
+
+/* Borders */
+html.dark .border-\[\#dadce0\],
+html.dark .border-\[\#dadce0\]\/80,
+html.dark .border-\[\#dadce0\]\/70,
+html.dark .border-\[\#dadce0\]\/60,
+html.dark .border-\[\#f1f3f4\],
+html.dark .border-slate-200,
+html.dark .border-slate-200\/80 {
+  border-color: #334155 !important;
+}
+html.dark .border-\[\#d3e3fd\]\/80 {
+  border-color: #1e3a8a !important;
+}
+html.dark .ring-slate-200\/80 {
+  --tw-ring-color: #334155 !important;
+}
+html.dark input,
+html.dark textarea,
+html.dark select {
+  color: #f1f5f9;
+}

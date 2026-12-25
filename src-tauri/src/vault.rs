@@ -626,6 +626,23 @@ pub fn replace_all_records_db_at(
     Ok(())
 }
 
+pub fn purge_record_from_db(id: &str) -> Result<(), String> {
+    let conn = open_connection(&vault_db_path())?;
+    init_schema(&conn)?;
+    conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])
+        .map_err(|e| format!("彻底删除账号失败: {e}"))?;
+    Ok(())
+}
+
+pub fn purge_trash_from_db() -> Result<usize, String> {
+    let conn = open_connection(&vault_db_path())?;
+    init_schema(&conn)?;
+    let count = conn
+        .execute("DELETE FROM accounts WHERE deleted_at IS NOT NULL", [])
+        .map_err(|e| format!("清空回收站失败: {e}"))?;
+    Ok(count)
+}
+
 fn conn_from_tx<'a>(tx: &'a rusqlite::Transaction<'a>) -> &'a Connection {
     tx
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref, watch } from "vue";
 import {
   ChevronLeft,
   Edit3,
@@ -17,7 +18,8 @@ import {
   QrCode,
   Fingerprint,
   KeyRound,
-  Shield
+  Shield,
+  History
 } from "lucide-vue-next";
 import type { AccountRecord, TotpResult } from "../types/vault";
 import {
@@ -28,7 +30,7 @@ import {
 } from "../utils/accountHelpers";
 import { useFaviconCache } from "../composables/useFaviconCache";
 
-defineProps<{
+const props = defineProps<{
   mobileView: "list" | "detail";
   isDesktopWindow: boolean;
   isMobilePlatform: boolean;
@@ -43,13 +45,40 @@ defineProps<{
   totpResult?: TotpResult;
   parsedBackupCodesCount: number;
   unusedBackupCodesCount: number;
+  hasLanPeer?: boolean;
 }>();
+
+const revealedCustomFields = ref<Record<number, boolean>>({});
+const showPasswordHistory = ref(false);
+const revealedHistoryIdx = ref<Record<number, boolean>>({});
+
+watch(
+  () => props.selectedRecord?.id,
+  () => {
+    revealedCustomFields.value = {};
+    showPasswordHistory.value = false;
+    revealedHistoryIdx.value = {};
+  }
+);
+
+function formatHistoryTime(ts?: number) {
+  if (!ts) return "未知时间";
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  return new Date(ms).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
 
 const emit = defineEmits<{
   (e: "back-to-list"): void;
   (e: "clear-selection"): void;
   (e: "edit", record: AccountRecord): void;
   (e: "delete", id: string): void;
+  (e: "push-lan", record: AccountRecord): void;
   (e: "toggle-pin", record: AccountRecord): void;
   (e: "open-in-app", url: string): void;
   (e: "open-custom-url"): void;
@@ -280,6 +309,89 @@ const { getFaviconUrl, handleFaviconError } = useFaviconCache();
           </template>
         </div>
 
+        <div v-if="selectedRecord.custom_fields && selectedRecord.custom_fields.length > 0" class="pt-2 border-t border-[#f1f3f4] space-y-1.5">
+          <div class="font-medium text-[11px] text-[#5f6368]">自定义字段：</div>
+          <div
+            v-for="(cf, idx) in selectedRecord.custom_fields"
+            :key="idx"
+            class="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#f8fafd] rounded-xl text-xs"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="text-[10px] text-[#5f6368] truncate">{{ cf.name || '未命名字段' }}</div>
+              <div class="font-mono text-[11px] text-[#202124] truncate select-text">
+                {{ cf.hidden && !revealedCustomFields[idx] ? '••••••••••••' : cf.value }}
+              </div>
+            </div>
+            <div class="flex items-center gap-1 flex-shrink-0">
+              <button
+                v-if="cf.hidden"
+                type="button"
+                @click="revealedCustomFields[idx] = !revealedCustomFields[idx]"
+                class="p-1 text-[#5f6368] hover:text-[#1a73e8] rounded-lg cursor-pointer"
+                :title="revealedCustomFields[idx] ? '隐藏' : '显示'"
+              >
+                <EyeOff v-if="revealedCustomFields[idx]" class="w-3.5 h-3.5" />
+                <Eye v-else class="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                @click="emit('copy', cf.value, 'cf_' + idx)"
+                class="p-1 text-[#5f6368] hover:text-[#1a73e8] rounded-lg cursor-pointer"
+                title="复制字段值"
+              >
+                <Check v-if="copiedField === 'cf_' + idx" class="w-3.5 h-3.5 text-emerald-600" />
+                <Copy v-else class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="selectedRecord.password_history && selectedRecord.password_history.length > 0" class="pt-2 border-t border-[#f1f3f4]">
+          <button
+            type="button"
+            @click="showPasswordHistory = !showPasswordHistory"
+            class="w-full flex items-center justify-between text-[11px] font-medium text-[#5f6368] hover:text-[#1a73e8] cursor-pointer"
+          >
+            <span class="flex items-center gap-1">
+              <History class="w-3 h-3" />
+              <span>密码修改历史 ({{ selectedRecord.password_history.length }})</span>
+            </span>
+            <span>{{ showPasswordHistory ? '收起' : '展开' }}</span>
+          </button>
+          <div v-if="showPasswordHistory" class="mt-1.5 space-y-1.5">
+            <div
+              v-for="(hist, idx) in selectedRecord.password_history"
+              :key="idx"
+              class="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#f8fafd] rounded-xl text-[11px]"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="font-mono text-[#202124] truncate">
+                  {{ revealedHistoryIdx[idx] ? hist.password : '••••••••••••' }}
+                </div>
+                <div class="text-[10px] text-[#80868b]">{{ formatHistoryTime(hist.changed_at) }}</div>
+              </div>
+              <div class="flex items-center gap-1 flex-shrink-0">
+                <button
+                  type="button"
+                  @click="revealedHistoryIdx[idx] = !revealedHistoryIdx[idx]"
+                  class="p-1 text-[#5f6368] hover:text-[#1a73e8] cursor-pointer"
+                >
+                  <EyeOff v-if="revealedHistoryIdx[idx]" class="w-3 h-3" />
+                  <Eye v-else class="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  @click="emit('copy', hist.password, 'ph_' + idx)"
+                  class="p-1 text-[#5f6368] hover:text-[#1a73e8] cursor-pointer"
+                >
+                  <Check v-if="copiedField === 'ph_' + idx" class="w-3 h-3 text-emerald-600" />
+                  <Copy v-else class="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div v-if="selectedRecord.notes" class="pt-2 border-t border-[#f1f3f4] text-xs text-[#5f6368]">
           <div class="font-medium text-[11px] mb-1">备注信息：</div>
           <div class="p-2 bg-[#f8fafd] rounded-xl text-[#202124] text-[11px] leading-relaxed whitespace-pre-wrap select-text">{{ selectedRecord.notes }}</div>
@@ -403,6 +515,14 @@ const { getFaviconUrl, handleFaviconError } = useFaviconCache();
 
       <!-- Action Buttons -->
       <div class="space-y-1.5 pt-1">
+        <button
+          v-if="hasLanPeer"
+          type="button"
+          @click="emit('push-lan', selectedRecord)"
+          class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+        >
+          <span>📲 加密推送此账号至局域网电脑</span>
+        </button>
         <button @click="emit('edit', selectedRecord)" class="w-full py-2 bg-[#1a73e8] hover:bg-[#1557b0] text-white rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer">
           <Edit3 class="w-3.5 h-3.5" />
           <span>编辑该账号资料</span>

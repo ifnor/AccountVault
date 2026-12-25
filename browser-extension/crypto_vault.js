@@ -146,6 +146,34 @@ export async function decryptVaultEnvelope(blobText, masterPassword) {
   return { records, keyHex: bytesToHex(keyBytes), saltHex: env.salt };
 }
 
+export async function decryptVaultEnvelopeWithKey(blobText, keyHex, saltHex) {
+  const env = JSON.parse(blobText);
+  if (!env || !env.salt || !env.nonce || !env.data) {
+    throw new Error("云端保险库格式无效");
+  }
+  if (!keyHex || !saltHex || env.salt !== saltHex) {
+    throw new Error("云端主密钥盐值已变更，请重新输入主密码解锁");
+  }
+  const keyBytes = hexToBytes(keyHex);
+  const nonceBytes = hexToBytes(env.nonce);
+  const cipherBytes = base64ToBytes(env.data);
+  const aesKey = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
+
+  let plainBuf;
+  try {
+    plainBuf = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: nonceBytes, additionalData: AAD_BYTES },
+      aesKey,
+      cipherBytes
+    );
+  } catch {
+    throw new Error("缓存密钥解密失败，请重新输入主密码解锁");
+  }
+
+  const records = JSON.parse(new TextDecoder().decode(plainBuf));
+  return { records, keyHex, saltHex: env.salt };
+}
+
 export async function encryptVaultEnvelope(records, keyHex, saltHex) {
   const keyBytes = hexToBytes(keyHex);
   const nonceBytes = crypto.getRandomValues(new Uint8Array(12));

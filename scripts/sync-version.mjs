@@ -122,6 +122,33 @@ const updated = [];
   }
 }
 
+// 9. browser-extension/popup.html & popup.js (fallback version display)
+{
+  const relHtml = "browser-extension/popup.html";
+  if (fs.existsSync(path.join(rootDir, relHtml))) {
+    const prev = readUtf8(relHtml);
+    let next = prev.replace(
+      /(id="ext-ver-chip"[^>]*>v)([^<]+)(<\/span>)/,
+      `$1${version}$3`
+    );
+    next = next.replace(
+      /(id="about-version"[^>]*>当前版本：v)([^<]+)(<\/div>)/,
+      `$1${version}$3`
+    );
+    if (writeUtf8IfChanged(relHtml, next, prev)) updated.push(relHtml);
+  }
+
+  const relJs = "browser-extension/popup.js";
+  if (fs.existsSync(path.join(rootDir, relJs))) {
+    const prev = readUtf8(relJs);
+    const next = prev.replace(
+      /(chrome\.runtime\.getManifest\(\)\.version\s*\|\|\s*")([^"]+)(")/,
+      `$1${version}$3`
+    );
+    if (writeUtf8IfChanged(relJs, next, prev)) updated.push(relJs);
+  }
+}
+
 if (updated.length > 0) {
   console.log(`[sync-version] Synced version ${version} to:\n  - ${updated.join("\n  - ")}`);
 } else {

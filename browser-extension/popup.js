@@ -1,8 +1,10 @@
 const statusBadge = document.getElementById("status-badge");
 const extVerChip = document.getElementById("ext-ver-chip");
 const settingsPanel = document.getElementById("settings-panel");
+const genPanel = document.getElementById("gen-panel");
 const aboutPanel = document.getElementById("about-panel");
 const toggleSettingsBtn = document.getElementById("toggle-settings");
+const toggleGenBtn = document.getElementById("toggle-gen");
 const toggleAboutBtn = document.getElementById("toggle-about");
 const updateDot = document.getElementById("update-dot");
 const syncBtn = document.getElementById("sync-btn");
@@ -31,12 +33,25 @@ const davUserInput = document.getElementById("dav-user-input");
 const davPassInput = document.getElementById("dav-pass-input");
 const idleInput = document.getElementById("idle-input");
 const keepUnlockedInput = document.getElementById("keep-unlocked-input");
+const autoCopyTotpInput = document.getElementById("auto-copy-totp-input");
+const genPwdOutput = document.getElementById("gen-pwd-output");
+const genLenRange = document.getElementById("gen-len-range");
+const genLenVal = document.getElementById("gen-len-val");
+const genUpper = document.getElementById("gen-upper");
+const genLower = document.getElementById("gen-lower");
+const genDigits = document.getElementById("gen-digits");
+const genSymbols = document.getElementById("gen-symbols");
+const genRefreshBtn = document.getElementById("gen-refresh-btn");
+const genCopyBtn = document.getElementById("gen-copy-btn");
+const genFillBtn = document.getElementById("gen-fill-btn");
 const pinInput = document.getElementById("pin-input");
 const savePinBtn = document.getElementById("save-pin-btn");
 const clearPinBtn = document.getElementById("clear-pin-btn");
 const davTestMsg = document.getElementById("dav-test-msg");
 const testDavBtn = document.getElementById("test-dav-btn");
 const saveConfigBtn = document.getElementById("save-config");
+const fieldMappingsListEl = document.getElementById("field-mappings-list");
+const fieldMappingsCountEl = document.getElementById("field-mappings-count");
 
 const unlockPanel = document.getElementById("unlock-panel");
 const masterPwdInput = document.getElementById("master-pwd-input");
@@ -113,11 +128,17 @@ function renderItems(items, emptyText) {
     fillBtn.className = "btn primary";
     fillBtn.textContent = "填充";
     fillBtn.onclick = async () => {
+      if (autoCopyTotpInput?.checked && item.totp_code) {
+        try {
+          await navigator.clipboard.writeText(item.totp_code);
+        } catch {}
+      }
       if (currentTab?.id) {
         chrome.tabs.sendMessage(currentTab.id, {
           type: "FILL_FROM_POPUP",
           account: item.account,
-          password: item.password
+          password: item.password,
+          totpCode: autoCopyTotpInput?.checked ? item.totp_code : ""
         });
         window.close();
       }
@@ -298,17 +319,156 @@ if (pickFieldsBtn) {
   };
 }
 
+async function renderFieldMappings() {
+  if (!fieldMappingsListEl || !fieldMappingsCountEl) return;
+  const data = await chrome.storage.local.get(["av_field_mappings"]);
+  const map = data.av_field_mappings || {};
+  const entries = Object.entries(map).sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+  fieldMappingsCountEl.textContent = `${entries.length} 条`;
+  fieldMappingsListEl.innerHTML = "";
+
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "mapping-empty";
+    empty.textContent = "暂无手动定位记录，可在登录页点击「🎯 定位控件」保存";
+    fieldMappingsListEl.appendChild(empty);
+    return;
+  }
+
+  for (const [pattern, cfg] of entries) {
+    const row = document.createElement("div");
+    row.className = "mapping-item";
+
+    const meta = document.createElement("div");
+    meta.className = "mapping-meta";
+
+    const patEl = document.createElement("div");
+    patEl.className = "mapping-pattern";
+    patEl.textContent = pattern;
+    patEl.title = pattern;
+
+    const tags = [];
+    if (cfg?.usernameSelector) tags.push("账号框");
+    if (cfg?.passwordSelector) tags.push("密码框");
+    const tagEl = document.createElement("div");
+    tagEl.className = "mapping-tags";
+    tagEl.textContent = tags.length > 0 ? `已绑定：${tags.join(" + ")}` : "未绑定选择器";
+
+    meta.appendChild(patEl);
+    meta.appendChild(tagEl);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "mapping-del";
+    delBtn.textContent = "删除";
+    delBtn.onclick = async () => {
+      const latest = await chrome.storage.local.get(["av_field_mappings"]);
+      const nextMap = { ...(latest.av_field_mappings || {}) };
+      delete nextMap[pattern];
+      await chrome.storage.local.set({ av_field_mappings: nextMap });
+      await renderFieldMappings();
+    };
+
+    row.appendChild(meta);
+    row.appendChild(delBtn);
+    fieldMappingsListEl.appendChild(row);
+  }
+}
+
+function generateStrongPassword() {
+  const len = Number(genLenRange?.value) || 16;
+  if (genLenVal) genLenVal.textContent = String(len);
+  const pools = [];
+  if (genUpper?.checked) pools.push("ABCDEFGHJKLMNPQRSTUVWXYZ");
+  if (genLower?.checked) pools.push("abcdefghijkmnopqrstuvwxyz");
+  if (genDigits?.checked) pools.push("23456789");
+  if (genSymbols?.checked) pools.push("!@#$%^&*()-_=+[]{}");
+  if (pools.length === 0) pools.push("abcdefghijkmnopqrstuvwxyz23456789");
+
+  const all = pools.join("");
+  const chars = [];
+  const randBytes = new Uint32Array(len + pools.length);
+  crypto.getRandomValues(randBytes);
+  let rIdx = 0;
+  for (const pool of pools) {
+    if (chars.length < len) {
+      chars.push(pool[randBytes[rIdx++] % pool.length]);
+    }
+  }
+  while (chars.length < len) {
+    chars.push(all[randBytes[rIdx++] % all.length]);
+  }
+  // Fisher-Yates shuffle
+  const shuffleRand = new Uint32Array(chars.length);
+  crypto.getRandomValues(shuffleRand);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = shuffleRand[i] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  if (genPwdOutput) genPwdOutput.value = chars.join("");
+}
+
+if (genRefreshBtn) genRefreshBtn.onclick = generateStrongPassword;
+if (genLenRange) genLenRange.oninput = generateStrongPassword;
+[genUpper, genLower, genDigits, genSymbols].forEach((el) => {
+  if (el) el.onchange = generateStrongPassword;
+});
+
+if (genCopyBtn) {
+  genCopyBtn.onclick = async () => {
+    if (!genPwdOutput?.value) return;
+    await navigator.clipboard.writeText(genPwdOutput.value);
+    genCopyBtn.textContent = "已复制";
+    setTimeout(() => (genCopyBtn.textContent = "复制密码"), 1200);
+  };
+}
+
+if (genFillBtn) {
+  genFillBtn.onclick = async () => {
+    if (!genPwdOutput?.value || !currentTab?.id) return;
+    try {
+      await navigator.clipboard.writeText(genPwdOutput.value);
+    } catch {}
+    chrome.tabs.sendMessage(currentTab.id, {
+      type: "FILL_GENERATED_PASSWORD",
+      password: genPwdOutput.value
+    });
+    window.close();
+  };
+}
+
 toggleSettingsBtn.onclick = () => {
   const willOpen = settingsPanel.classList.contains("hidden");
   aboutPanel.classList.add("hidden");
+  genPanel?.classList.add("hidden");
   toggleAboutBtn.classList.remove("active");
+  toggleGenBtn?.classList.remove("active");
   settingsPanel.classList.toggle("hidden", !willOpen);
   toggleSettingsBtn.classList.toggle("active", willOpen);
+  if (willOpen) {
+    renderFieldMappings();
+  }
 };
+if (toggleGenBtn) {
+  toggleGenBtn.onclick = () => {
+    const willOpen = genPanel.classList.contains("hidden");
+    settingsPanel.classList.add("hidden");
+    aboutPanel.classList.add("hidden");
+    toggleSettingsBtn.classList.remove("active");
+    toggleAboutBtn.classList.remove("active");
+    genPanel.classList.toggle("hidden", !willOpen);
+    toggleGenBtn.classList.toggle("active", willOpen);
+    if (willOpen && !genPwdOutput?.value) {
+      generateStrongPassword();
+    }
+  };
+}
 toggleAboutBtn.onclick = () => {
   const willOpen = aboutPanel.classList.contains("hidden");
   settingsPanel.classList.add("hidden");
+  genPanel?.classList.add("hidden");
   toggleSettingsBtn.classList.remove("active");
+  toggleGenBtn?.classList.remove("active");
   aboutPanel.classList.toggle("hidden", !willOpen);
   toggleAboutBtn.classList.toggle("active", willOpen);
 };
@@ -366,7 +526,8 @@ saveConfigBtn.onclick = async () => {
     webdavPass: davPassInput.value,
     idleMinutes: idleInput.value,
     keepUnlocked: keepUnlockedInput.checked,
-    promptStyle: editingPromptStyle
+    promptStyle: editingPromptStyle,
+    autoCopyTotp: autoCopyTotpInput ? autoCopyTotpInput.checked : true
   });
   settingsPanel.classList.add("hidden");
   await refresh();
@@ -453,7 +614,7 @@ function compareSemver(a, b) {
 }
 
 checkUpdateBtn.onclick = async () => {
-  const currentVer = chrome.runtime.getManifest().version || "1.0.0";
+  const currentVer = chrome.runtime.getManifest().version || "1.1.8";
   checkUpdateBtn.disabled = true;
   checkUpdateBtn.textContent = "检查中...";
   updateStatusText.className = "update-text";
@@ -509,7 +670,7 @@ linkIssuesBtn.onclick = () => chrome.tabs.create({ url: "https://github.com/ifno
 searchInput.addEventListener("input", () => refresh());
 
 (async () => {
-  const ver = chrome.runtime.getManifest().version || "1.1.5";
+  const ver = chrome.runtime.getManifest().version || "1.1.7";
   extVerChip.textContent = `v${ver}`;
   aboutVersionEl.textContent = `当前版本：v${ver}`;
   const cfg = await sendBg({ type: "GET_CONFIG" });
@@ -522,5 +683,6 @@ searchInput.addEventListener("input", () => refresh());
   davPassInput.value = cfg.webdavPass || "";
   idleInput.value = cfg.idleMinutes !== undefined ? cfg.idleMinutes : 30;
   keepUnlockedInput.checked = Boolean(cfg.keepUnlocked);
+  if (autoCopyTotpInput) autoCopyTotpInput.checked = cfg.autoCopyTotp !== false;
   await refresh();
 })();

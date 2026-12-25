@@ -615,6 +615,14 @@
             fillTotpCode(item.totp_code);
           } else {
             fillCredential(item.account, item.password, anchorEl);
+            if (item.totp_code) {
+              chrome.storage.local.get(["av_auto_copy_totp"], (d) => {
+                if (d?.av_auto_copy_totp !== false) {
+                  navigator.clipboard?.writeText(item.totp_code).catch(() => {});
+                  showInlineToast(`已自动填充，2FA 验证码 (${item.totp_code}) 已复制到剪贴板`);
+                }
+              });
+            }
           }
           closeDropdown();
         };
@@ -1631,10 +1639,41 @@
     true
   );
 
+  function showInlineToast(text) {
+    const old = document.getElementById("av-inline-toast");
+    if (old) old.remove();
+    const el = document.createElement("div");
+    el.id = "av-inline-toast";
+    el.textContent = text;
+    el.style.cssText = `
+      position:fixed;bottom:20px;right:20px;z-index:2147483647;
+      background:#0f172a;color:#f8fafc;padding:9px 14px;border-radius:10px;
+      font-size:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      box-shadow:0 10px 24px rgba(15,23,42,0.32);border:1px solid rgba(148,163,184,0.3);
+    `;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 3000);
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "FILL_FROM_POPUP") {
       fillCredential(msg.account, msg.password);
+      if (msg.totpCode) {
+        navigator.clipboard?.writeText(msg.totpCode).catch(() => {});
+        showInlineToast(`已自动填充，2FA 验证码 (${msg.totpCode}) 已复制到剪贴板`);
+      }
       sendResponse({ ok: true });
+    } else if (msg.type === "FILL_GENERATED_PASSWORD") {
+      const pwds = querySelectorAllDeep('input[type="password"]').filter(isVisible);
+      for (const p of pwds) {
+        setNativeValue(p, msg.password || "");
+      }
+      if (pwds.length > 0) {
+        showInlineToast(`已将随机强密码填入 ${pwds.length} 个密码框并复制到剪贴板`);
+      } else {
+        showInlineToast("当前页面未检测到可见密码框，强密码已复制到剪贴板");
+      }
+      sendResponse({ ok: pwds.length > 0 });
     } else if (msg.type === "FILL_TOTP_FROM_POPUP") {
       const ok = fillTotpCode(msg.code);
       sendResponse({ ok });

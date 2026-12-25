@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from "vue";
 import {
   Settings,
   X,
@@ -10,8 +11,11 @@ import {
   KeyRound,
   FileText,
   CheckCircle2,
-  Globe
+  Globe,
+  Wifi,
+  ShieldAlert
 } from "lucide-vue-next";
+import type { LanPeerConfig, LanSyncStatus } from "../composables/useRemoteControl";
 
 defineProps<{
   visible: boolean;
@@ -28,6 +32,12 @@ defineProps<{
   androidAutofillEnabled: boolean;
   browserBridgeStatus: { enabled: boolean; port: number; token: string; running: boolean };
   closeToTray: boolean;
+  autostartEnabled: boolean;
+  themeMode: "system" | "light" | "dark";
+  lanStatus: LanSyncStatus;
+  lanPeer: LanPeerConfig | null;
+  isSendingRemoteLock: boolean;
+  isSendingLanAction: boolean;
   webdavForm: { url: string; username: string; password: string; auto_sync: boolean };
   webdavStatus: string;
   isWebDavSyncing: boolean;
@@ -63,6 +73,16 @@ const emit = defineEmits<{
   (e: "refresh-bridge"): void;
   (e: "toggle-bridge"): void;
   (e: "toggle-close-to-tray"): void;
+  (e: "toggle-autostart"): void;
+  (e: "set-theme-mode", mode: "system" | "light" | "dark"): void;
+  (e: "export-emergency-kit"): void;
+  (e: "toggle-lan-sync"): void;
+  (e: "regenerate-lan-secret"): void;
+  (e: "copy-lan-pairing"): void;
+  (e: "pair-lan-peer", uri: string): void;
+  (e: "clear-lan-peer"): void;
+  (e: "send-lan-action", action: "ping" | "remote_unlock" | "remote_lock" | "trigger_sync"): void;
+  (e: "trigger-remote-lock-all"): void;
   (e: "copy-bridge-token"): void;
   (e: "regenerate-bridge-token"): void;
   (e: "save-webdav", showToast: boolean): void;
@@ -82,6 +102,8 @@ const emit = defineEmits<{
   (e: "start-auto-update"): void;
   (e: "open-external", url?: string | null): void;
 }>();
+
+const pairingUriInput = ref("");
 </script>
 
 <template>
@@ -171,6 +193,33 @@ const emit = defineEmits<{
               <button type="button" @click="emit('toggle-list-avatar')" :class="['relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors', showListAvatar ? 'bg-[#1a73e8]' : 'bg-[#dadce0]']">
                 <span :class="['inline-block h-5 w-5 transform rounded-full bg-white shadow transition', showListAvatar ? 'translate-x-5' : 'translate-x-0']" />
               </button>
+            </div>
+
+            <div class="pt-3 border-t border-[#dadce0]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <h3 class="text-xs font-bold text-[#202124]">界面外观主题</h3>
+                <p class="text-[11px] text-[#5f6368] mt-0.5">支持跟随系统自动切换浅色 / 深色护眼模式。</p>
+              </div>
+              <div class="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  v-for="item in ([
+                    { key: 'system', label: '跟随系统' },
+                    { key: 'light', label: '浅色' },
+                    { key: 'dark', label: '深色' }
+                  ] as const)"
+                  :key="item.key"
+                  type="button"
+                  @click="emit('set-theme-mode', item.key)"
+                  :class="[
+                    'px-3 py-1 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors',
+                    themeMode === item.key
+                      ? 'bg-[#1a73e8] text-white border-[#1a73e8]'
+                      : 'bg-white text-[#5f6368] border-[#dadce0] hover:bg-[#f1f3f4]'
+                  ]"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
             </div>
 
             <div class="pt-3 border-t border-[#dadce0]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -300,6 +349,102 @@ const emit = defineEmits<{
                 <span :class="['inline-block h-5 w-5 transform rounded-full bg-white shadow transition', closeToTray ? 'translate-x-5' : 'translate-x-0']" />
               </button>
             </div>
+            <div class="pt-3 border-t border-[#dadce0]/60 flex items-center justify-between gap-3">
+              <div>
+                <h4 class="text-xs font-bold text-[#202124]">开机静默自启（后台驻留托盘）</h4>
+                <p class="text-[11px] text-[#5f6368] mt-0.5">系统登录后自动启动并最小化到托盘，随时响应浏览器扩展桥接请求（Windows）。</p>
+              </div>
+              <button type="button" @click="emit('toggle-autostart')" :class="['relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors', autostartEnabled ? 'bg-[#1a73e8]' : 'bg-[#dadce0]']">
+                <span :class="['inline-block h-5 w-5 transform rounded-full bg-white shadow transition', autostartEnabled ? 'translate-x-5' : 'translate-x-0']" />
+              </button>
+            </div>
+          </div>
+
+          <!-- Cross-Device LAN Sync & Remote Lock -->
+          <div class="p-3.5 sm:p-4 bg-[#f8fafd] rounded-2xl border border-[#dadce0] space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-xs font-bold text-[#202124] flex items-center gap-1.5">
+                <Wifi class="w-3.5 h-3.5 text-[#1a73e8]" />
+                <span>跨设备局域网协同 & 远程安全管控</span>
+              </h3>
+            </div>
+
+            <!-- WebDAV Remote Lock All -->
+            <div class="p-3 bg-rose-50/70 rounded-xl border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <div class="text-xs font-bold text-rose-900 flex items-center gap-1.5">
+                  <ShieldAlert class="w-3.5 h-3.5 text-rose-600" />
+                  <span>远程一键锁定所有设备 / 吊销扩展登录态</span>
+                </div>
+                <p class="text-[11px] text-rose-800/85 mt-0.5">通过加密 WebDAV 控制信封通知所有其他电脑、手机与浏览器扩展立即锁屏并清除持久化会话。</p>
+              </div>
+              <button
+                type="button"
+                :disabled="isSendingRemoteLock"
+                @click="emit('trigger-remote-lock-all')"
+                class="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold flex-shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {{ isSendingRemoteLock ? '发送中...' : '远程全设备锁定' }}
+              </button>
+            </div>
+
+            <!-- Desktop LAN Server -->
+            <div v-if="!isMobilePlatform" class="p-3 bg-white rounded-xl border border-[#dadce0]/80 space-y-2.5">
+              <div class="flex items-center justify-between gap-3">
+                <div>
+                  <div class="text-xs font-bold text-[#202124] flex items-center gap-2">
+                    <span>开启本机局域网加密协同服务</span>
+                    <span :class="['px-2 py-0.5 rounded-full text-[10px] font-semibold', lanStatus.enabled && lanStatus.running ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700']">
+                      {{ lanStatus.enabled && lanStatus.running ? `${lanStatus.host}:${lanStatus.port}` : '已关闭（默认安全）' }}
+                    </span>
+                  </div>
+                  <p class="text-[11px] text-[#5f6368] mt-0.5">允许已配对的手机在同一局域网内安全解锁电脑、推送账号密码或触发锁定（AES-256-GCM + 防重放）。</p>
+                </div>
+                <button type="button" @click="emit('toggle-lan-sync')" :class="['relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors', lanStatus.enabled ? 'bg-[#1a73e8]' : 'bg-[#dadce0]']">
+                  <span :class="['inline-block h-5 w-5 transform rounded-full bg-white shadow transition', lanStatus.enabled ? 'translate-x-5' : 'translate-x-0']" />
+                </button>
+              </div>
+              <div v-if="lanStatus.enabled" class="flex flex-wrap items-center gap-2 pt-1 border-t border-[#f1f3f4]">
+                <button type="button" @click="emit('copy-lan-pairing')" class="px-3 py-1.5 bg-[#1a73e8] hover:bg-[#1557b0] text-white rounded-lg text-[11px] font-medium cursor-pointer">
+                  复制局域网配对码
+                </button>
+                <button type="button" @click="emit('regenerate-lan-secret')" class="px-2.5 py-1.5 bg-[#f8fafd] hover:bg-[#f1f3f4] text-[#5f6368] border border-[#dadce0] rounded-lg text-[11px] cursor-pointer">
+                  重置配对密钥
+                </button>
+              </div>
+            </div>
+
+            <!-- Pair & Control Remote Desktop -->
+            <div class="p-3 bg-white rounded-xl border border-[#dadce0]/80 space-y-2.5">
+              <div class="text-xs font-bold text-[#202124]">配对并控制局域网电脑端</div>
+              <div v-if="lanPeer" class="space-y-2">
+                <div class="flex items-center justify-between text-[11px] text-[#5f6368] bg-[#f8fafd] px-2.5 py-1.5 rounded-lg">
+                  <span class="font-medium text-[#202124] truncate">已配对：{{ lanPeer.device_name }} ({{ lanPeer.host }}:{{ lanPeer.port }})</span>
+                  <button type="button" @click="emit('clear-lan-peer')" class="text-rose-600 hover:underline flex-shrink-0 ml-2 cursor-pointer">解除配对</button>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <button type="button" :disabled="isSendingLanAction" @click="emit('send-lan-action', 'ping')" class="px-2.5 py-1.5 bg-[#f8fafd] hover:bg-[#f1f3f4] text-[#3c4043] border border-[#dadce0] rounded-lg text-[11px] font-medium cursor-pointer">测试连接</button>
+                  <button type="button" :disabled="isSendingLanAction" @click="emit('send-lan-action', 'remote_unlock')" class="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-medium cursor-pointer">远程解锁电脑</button>
+                  <button type="button" :disabled="isSendingLanAction" @click="emit('send-lan-action', 'remote_lock')" class="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-medium cursor-pointer">远程锁定电脑</button>
+                  <button type="button" :disabled="isSendingLanAction" @click="emit('send-lan-action', 'trigger_sync')" class="px-2.5 py-1.5 bg-[#e8f0fe] hover:bg-[#d2e3fc] text-[#1a73e8] rounded-lg text-[11px] font-medium cursor-pointer">触发电脑同步</button>
+                </div>
+              </div>
+              <div v-else class="flex items-center gap-2">
+                <input
+                  v-model="pairingUriInput"
+                  type="text"
+                  placeholder="粘贴电脑端复制的 avlan://pair?... 配对码"
+                  class="flex-1 min-w-0 px-2.5 py-1.5 bg-[#f1f3f4] focus:bg-white rounded-lg border border-transparent focus:border-[#1a73e8] text-xs outline-none font-mono"
+                />
+                <button
+                  type="button"
+                  @click="emit('pair-lan-peer', pairingUriInput); pairingUriInput = ''"
+                  class="px-3 py-1.5 bg-[#1a73e8] hover:bg-[#1557b0] text-white rounded-lg text-xs font-medium flex-shrink-0 cursor-pointer"
+                >
+                  配对
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -398,6 +543,14 @@ const emit = defineEmits<{
                 <p class="text-[11px] text-[#5f6368]">结构化明文数据备份。</p>
               </div>
               <button @click="emit('export-json')" class="px-4 py-2 bg-white text-[#3c4043] border border-[#dadce0] rounded-xl text-xs font-medium cursor-pointer">导出 JSON</button>
+            </div>
+
+            <div class="p-3.5 bg-amber-50/70 rounded-2xl border border-amber-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 class="text-xs font-bold text-amber-950">生成应急恢复卡 (Emergency Kit)</h3>
+                <p class="text-[11px] text-amber-800/90">生成可离线打印的 HTML 恢复卡片（含 WebDAV 信息与手写主密码留存区）。</p>
+              </div>
+              <button @click="emit('export-emergency-kit')" class="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-semibold flex-shrink-0 cursor-pointer">导出恢复卡</button>
             </div>
           </div>
         </div>

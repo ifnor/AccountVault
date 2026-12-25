@@ -54,6 +54,11 @@ export function useWebDav(
   });
 
   async function loadWebDavConfig() {
+    // 清理旧版本曾写入 localStorage 的明文配置，避免凭据残留
+    try {
+      localStorage.removeItem("avault_webdav_config");
+    } catch (_) {}
+
     try {
       const saved = await invoke<any>("load_webdav_config");
       if (saved && (saved.url || saved.username || saved.password)) {
@@ -65,27 +70,6 @@ export function useWebDav(
           last_sync_time: saved.last_sync_time || null,
           last_etag: saved.last_etag || null
         };
-        try {
-          localStorage.setItem("avault_webdav_config", JSON.stringify(webdavForm.value));
-        } catch (_) {}
-        return;
-      }
-    } catch (_) {}
-
-    try {
-      const localStr = localStorage.getItem("avault_webdav_config");
-      if (localStr) {
-        const parsed = JSON.parse(localStr);
-        if (parsed && (parsed.url || parsed.username || parsed.password)) {
-          webdavForm.value = {
-            url: parsed.url || "",
-            username: parsed.username || "",
-            password: parsed.password || "",
-            auto_sync: parsed.auto_sync !== false,
-            last_sync_time: parsed.last_sync_time || null,
-            last_etag: parsed.last_etag || null
-          };
-        }
       }
     } catch (_) {}
   }
@@ -94,7 +78,7 @@ export function useWebDav(
     try {
       await invoke("save_webdav_config", { config: webdavForm.value });
       try {
-        localStorage.setItem("avault_webdav_config", JSON.stringify(webdavForm.value));
+        localStorage.removeItem("avault_webdav_config");
       } catch (_) {}
       if (notifyUser) {
         webdavStatus.value = "✅ 配置已成功保存到本地安全存储";

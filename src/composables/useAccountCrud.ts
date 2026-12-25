@@ -59,7 +59,9 @@ export function useAccountCrud(
       backup_codes: "",
       used_backup_codes: "[]",
       notes: "",
-      passkeys: []
+      passkeys: [],
+      custom_fields: [],
+      password_history: []
     };
     isEditing.value = true;
   }
@@ -76,6 +78,8 @@ export function useAccountCrud(
     if (!editForm.value.proxy) editForm.value.proxy = "";
     if (!editForm.value.login_url) editForm.value.login_url = "";
     if (!editForm.value.plan) editForm.value.plan = "";
+    if (!Array.isArray(editForm.value.custom_fields)) editForm.value.custom_fields = [];
+    if (!Array.isArray(editForm.value.password_history)) editForm.value.password_history = [];
     isEditing.value = true;
   }
 
@@ -86,6 +90,13 @@ export function useAccountCrud(
     }
     isSavingRecord.value = true;
     try {
+      editForm.value.custom_fields = (editForm.value.custom_fields || [])
+        .map((cf) => ({
+          name: (cf.name || "").trim(),
+          value: cf.value || "",
+          hidden: Boolean(cf.hidden)
+        }))
+        .filter((cf) => cf.name || cf.value);
       if (editForm.value.totp && editForm.value.totp.trim().toLowerCase().startsWith("otpauth://")) {
         try {
           editForm.value.totp = await invoke<string>("parse_totp_input", { raw: editForm.value.totp });
@@ -112,10 +123,10 @@ export function useAccountCrud(
 
   async function handleDeleteRecord(id: string) {
     const confirmed = await askConfirm({
-      title: "彻底删除账号记录",
-      message: "确定要从本地加密安全库中删除该账号吗？删除前将自动保留历史快照备份。",
+      title: "移入回收站",
+      message: "确定要将该账号移入回收站吗？您随时可以在左侧回收站中一键恢复。",
       type: "danger",
-      confirmText: "确认删除",
+      confirmText: "移入回收站",
       cancelText: "取消"
     });
     if (!confirmed) return;

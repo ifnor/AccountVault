@@ -8,6 +8,17 @@ export interface PasskeyCredentialInfo {
   created_at?: number;
 }
 
+export interface CustomField {
+  name: string;
+  value: string;
+  hidden: boolean;
+}
+
+export interface PasswordHistoryEntry {
+  password: string;
+  changed_at: number;
+}
+
 export interface AccountRecord {
   id: string;
   title: string;
@@ -28,6 +39,8 @@ export interface AccountRecord {
   used_backup_codes?: string;
   notes?: string;
   passkeys?: PasskeyCredentialInfo[];
+  custom_fields?: CustomField[];
+  password_history?: PasswordHistoryEntry[];
   updated_at?: number;
   created_at?: number;
   deleted_at?: number | null;

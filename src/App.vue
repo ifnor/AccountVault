@@ -49,8 +49,14 @@ import SidebarNav from "./components/SidebarNav.vue";
 import AccountListPane from "./components/AccountListPane.vue";
 import AccountDetailPane from "./components/AccountDetailPane.vue";
 import MobileTabBar from "./components/MobileTabBar.vue";
+import TrashModal from "./components/TrashModal.vue";
+import SecurityHealthModal from "./components/SecurityHealthModal.vue";
+import QuickAccessModal from "./components/QuickAccessModal.vue";
+import { analyzePasswordHealth } from "./utils/passwordHealth";
+import { generateEmergencyKitHtml } from "./utils/emergencyKit";
+import { useRemoteControl } from "./composables/useRemoteControl";
 
-const appVersion = ref(pkg.version || "1.1.7");
+const appVersion = ref(pkg.version || "1.1.8");
 const { toasts, notify } = useToast();
 const { confirmState } = useConfirm();
 const {
@@ -170,12 +176,17 @@ async function handleAuth() {
       vaultExists.value = true;
     }
     isUnlocked.value = true;
+    // 桌面端解锁后立即清空前端内存中的主密码（Windows Hello 绑定直接读取 Rust 内存态）
+    if (!isMobilePlatform.value) {
+      masterPassword.value = "";
+    }
     if (autoSelectFirst.value && records.value.length > 0) {
       selectedId.value = records.value[0].id;
     } else {
       selectedId.value = null;
     }
     startTotpTicker();
+    loadTrashRecords();
     await loadWebDavConfig();
     if (webdavForm.value.auto_sync) {
       triggerSmartSync(true);
@@ -213,12 +224,17 @@ async function handleHelloUnlock() {
       records.value = await invoke<AccountRecord[]>("unlock_vault_with_hello");
     }
     isUnlocked.value = true;
+    // 桌面端解锁后立即清空前端内存中的主密码（Windows Hello 绑定直接读取 Rust 内存态）
+    if (!isMobilePlatform.value) {
+      masterPassword.value = "";
+    }
     if (autoSelectFirst.value && records.value.length > 0) {
       selectedId.value = records.value[0].id;
     } else {
       selectedId.value = null;
     }
     startTotpTicker();
+    loadTrashRecords();
     await loadWebDavConfig();
     if (webdavForm.value.auto_sync) {
       triggerSmartSync(true);
@@ -554,6 +570,159 @@ const {
 const showSettingsModal = ref(false);
 const settingsTab = ref<"security" | "webdav" | "backups" | "updates" | "about">("security");
 const closeToTray = ref(localStorage.getItem("avault_close_to_tray") !== "false");
+const autostartEnabled = ref(false);
+const themeMode = ref<"system" | "light" | "dark">(
+  (localStorage.getItem("avault_theme") as "system" | "light" | "dark") || "system"
+);
+
+function applyThemeMode(mode: "system" | "light" | "dark") {
+  themeMode.value = mode;
+  try {
+    localStorage.setItem("avault_theme", mode);
+  } catch (_) {}
+  const prefersDark =
+    typeof window !== "undefined" &&
+    window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const shouldDark = mode === "dark" || (mode === "system" && prefersDark);
+  document.documentElement.classList.toggle("dark", shouldDark);
+}
+
+// ==================== TRASH, SECURITY HEALTH, QUICK ACCESS & EMERGENCY KIT ====================
+const showTrashModal = ref(false);
+const trashRecords = ref<AccountRecord[]>([]);
+const isLoadingTrash = ref(false);
+
+async function loadTrashRecords() {
+  if (!isUnlocked.value) return;
+  isLoadingTrash.value = true;
+  try {
+    trashRecords.value = await invoke<AccountRecord[]>("get_trash_records");
+  } catch (_) {
+    trashRecords.value = [];
+  } finally {
+    isLoadingTrash.value = false;
+  }
+}
+
+async function openTrashModal() {
+  showTrashModal.value = true;
+  await loadTrashRecords();
+}
+
+async function handleRestoreFromTrash(id: string) {
+  try {
+    const restored = await invoke<AccountRecord>("restore_record", { id });
+    records.value.unshift(restored);
+    trashRecords.value = trashRecords.value.filter((r) => r.id !== id);
+    updateAllTotp();
+    notify(`已恢复账号 [${getDisplayTitle(restored)}]`, "success");
+    triggerDebouncedSync();
+  } catch (err: any) {
+    notify("恢复失败: " + err, "error");
+  }
+}
+
+async function handlePurgeFromTrash(id: string) {
+  const { askConfirm } = useConfirm();
+  const ok = await askConfirm({
+    title: "彻底删除记录",
+    message: "彻底删除后该账号将永久从本地数据库移除，无法再恢复。确定继续吗？",
+    type: "danger",
+    confirmText: "彻底删除",
+    cancelText: "取消"
+  });
+  if (!ok) return;
+  try {
+    await invoke("purge_record", { id });
+    trashRecords.value = trashRecords.value.filter((r) => r.id !== id);
+    notify("已彻底删除该记录", "info");
+  } catch (err: any) {
+    notify("彻底删除失败: " + err, "error");
+  }
+}
+
+async function handleEmptyTrash() {
+  const { askConfirm } = useConfirm();
+  const ok = await askConfirm({
+    title: "清空回收站",
+    message: `确定永久清空回收站中的全部 ${trashRecords.value.length} 条记录吗？此操作不可撤销。`,
+    type: "danger",
+    confirmText: "全部清空",
+    cancelText: "取消"
+  });
+  if (!ok) return;
+  try {
+    const removed = await invoke<number>("empty_trash");
+    trashRecords.value = [];
+    notify(`已清空回收站（共移除 ${removed} 条）`, "info");
+  } catch (err: any) {
+    notify("清空回收站失败: " + err, "error");
+  }
+}
+
+const showHealthModal = ref(false);
+const passwordHealthReport = computed(() => analyzePasswordHealth(records.value));
+
+const showQuickAccessModal = ref(false);
+
+function handleExportEmergencyKit() {
+  const html = generateEmergencyKitHtml({
+    appVersion: appVersion.value,
+    accountCount: records.value.length,
+    webdavUrl: webdavForm.value.url || "",
+    webdavUser: webdavForm.value.username || ""
+  });
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const dateStr = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `AccountVault_Emergency_Kit_${dateStr}.html`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  notify("应急恢复卡已导出，建议打开后使用 Ctrl+P 打印离线保管", "success", 4000);
+}
+
+let unlistenQuickAccess: UnlistenFn | null = null;
+let unlistenRemoteLock: UnlistenFn | null = null;
+let unlistenLanUnlocked: UnlistenFn | null = null;
+let unlistenLanCred: UnlistenFn | null = null;
+let unlistenLanSync: UnlistenFn | null = null;
+let remoteLockPollTimer: number | null = null;
+
+function forceLocalLockWithNotice(notice: string) {
+  isUnlocked.value = false;
+  masterPassword.value = "";
+  records.value = [];
+  selectedId.value = null;
+  totpMap.value = {};
+  if (totpTimer) clearInterval(totpTimer);
+  notify(notice, "warning", 5000);
+}
+
+const {
+  lanStatus,
+  lanPeer,
+  isSendingRemoteLock,
+  isSendingLanAction,
+  refreshLanState,
+  toggleLanSync,
+  regenerateLanSecret,
+  copyLanPairingUri,
+  pairLanPeer,
+  clearLanPeer,
+  sendLanAction,
+  triggerRemoteLockAll,
+  pollRemoteLockStatus
+} = useRemoteControl(isUnlocked, totpMap, forceLocalLockWithNotice);
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if (!isUnlocked.value) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    showQuickAccessModal.value = !showQuickAccessModal.value;
+  }
+}
 
 async function toggleCloseToTray() {
   closeToTray.value = !closeToTray.value;
@@ -570,6 +739,22 @@ async function toggleCloseToTray() {
     "info",
     2500
   );
+}
+
+async function toggleAutostart() {
+  const target = !autostartEnabled.value;
+  try {
+    autostartEnabled.value = await invoke<boolean>("set_autostart_enabled", { enabled: target });
+    notify(
+      autostartEnabled.value
+        ? "已开启开机静默自启（登录后自动最小化到托盘）"
+        : "已关闭开机自启",
+      "success",
+      2500
+    );
+  } catch (err: any) {
+    notify("设置开机自启失败: " + (err?.message || err), "error");
+  }
 }
 
 let unlistenUpdateProgress: UnlistenFn | null = null;
@@ -592,6 +777,7 @@ async function openSettingsModal(tab: "security" | "webdav" | "backups" | "updat
   webdavStatus.value = "";
   await loadWebDavConfig();
   await refreshAutofillAndBridgeStatus();
+  await refreshLanState();
   if (tab === "backups") {
     await loadBackupsList();
   }
@@ -667,6 +853,61 @@ const {
 );
 
 onMounted(async () => {
+  applyThemeMode(themeMode.value);
+  window.addEventListener("keydown", handleGlobalKeydown);
+  try {
+    unlistenQuickAccess = await listen("open-quick-access", () => {
+      if (isUnlocked.value) {
+        showQuickAccessModal.value = true;
+      }
+    });
+  } catch (_) {}
+  try {
+    unlistenRemoteLock = await listen<string>("vault-remote-locked", (ev) => {
+      forceLocalLockWithNotice(`已收到来自 ${ev.payload || "远程设备"} 的锁定指令，保险库已锁定`);
+    });
+  } catch (_) {}
+  try {
+    unlistenLanUnlocked = await listen<string>("vault-lan-unlocked", async (ev) => {
+      try {
+        records.value = await invoke<AccountRecord[]>("get_records");
+        isUnlocked.value = true;
+        startTotpTicker();
+        loadTrashRecords();
+        await loadWebDavConfig();
+        notify(`已通过局域网设备 (${ev.payload || "手机端"}) 安全解锁`, "success", 3500);
+      } catch (_) {}
+    });
+  } catch (_) {}
+  try {
+    unlistenLanCred = await listen<{ title?: string; account?: string; password?: string; totp_code?: string; sender?: string }>("lan-credential-received", async (ev) => {
+      const p = ev.payload || {};
+      const toCopy = p.password || p.totp_code || p.account || "";
+      if (toCopy) {
+        try {
+          await navigator.clipboard.writeText(toCopy);
+          scheduleClipboardClear();
+        } catch (_) {}
+      }
+      const label = p.title || p.account || "账号凭据";
+      notify(
+        `收到来自 ${p.sender || "局域网设备"} 推送的 [${label}]，密码已自动复制到剪贴板`,
+        "success",
+        4500
+      );
+    });
+  } catch (_) {}
+  try {
+    unlistenLanSync = await listen("lan-trigger-sync", () => {
+      if (isUnlocked.value) {
+        triggerSmartSync(false);
+      }
+    });
+  } catch (_) {}
+  await refreshLanState();
+  remoteLockPollTimer = window.setInterval(() => {
+    pollRemoteLockStatus();
+  }, 60000);
   try {
     const { getVersion } = await import("@tauri-apps/api/app");
     const v = await getVersion();
@@ -682,6 +923,11 @@ onMounted(async () => {
   try {
     await invoke("set_close_to_tray", { enabled: closeToTray.value });
   } catch (_) {}
+  if (!isMobilePlatform.value) {
+    try {
+      autostartEnabled.value = await invoke<boolean>("get_autostart_enabled");
+    } catch (_) {}
+  }
   try {
     unlistenTrayLock = await listen("vault-locked-from-tray", () => {
       if (isUnlocked.value) {
@@ -776,6 +1022,25 @@ onUnmounted(() => {
   if (unlistenTrayLock) {
     unlistenTrayLock();
   }
+  if (unlistenQuickAccess) {
+    unlistenQuickAccess();
+  }
+  if (unlistenRemoteLock) {
+    unlistenRemoteLock();
+  }
+  if (unlistenLanUnlocked) {
+    unlistenLanUnlocked();
+  }
+  if (unlistenLanCred) {
+    unlistenLanCred();
+  }
+  if (unlistenLanSync) {
+    unlistenLanSync();
+  }
+  if (remoteLockPollTimer) {
+    clearInterval(remoteLockPollTimer);
+  }
+  window.removeEventListener("keydown", handleGlobalKeydown);
 });
 </script>
 
@@ -826,7 +1091,11 @@ onUnmounted(() => {
         <SidebarNav
           :groups="groups"
           :current-group="currentGroup"
+          :trash-count="trashRecords.length"
+          :health-issue-count="passwordHealthReport.totalIssues"
           @select-group="(key) => { currentGroup = key; }"
+          @open-trash="openTrashModal"
+          @open-health="showHealthModal = true"
         />
 
         <AccountListPane
@@ -891,10 +1160,12 @@ onUnmounted(() => {
           :totp-result="selectedRecord ? totpMap[selectedRecord.id] : undefined"
           :parsed-backup-codes-count="parsedBackupCodesList.length"
           :unused-backup-codes-count="unusedBackupCodesCount"
+          :has-lan-peer="Boolean(lanPeer)"
           @back-to-list="mobileView = 'list'"
           @clear-selection="selectedId = null"
           @edit="openEditModal"
           @delete="handleDeleteRecord"
+          @push-lan="(rec) => sendLanAction('push_credential', rec)"
           @toggle-pin="togglePinRecord"
           @open-in-app="openInApp"
           @open-custom-url="openCustomUrlModal"
@@ -998,6 +1269,12 @@ onUnmounted(() => {
       :android-autofill-enabled="androidAutofillEnabled"
       :browser-bridge-status="browserBridgeStatus"
       :close-to-tray="closeToTray"
+      :autostart-enabled="autostartEnabled"
+      :theme-mode="themeMode"
+      :lan-status="lanStatus"
+      :lan-peer="lanPeer"
+      :is-sending-remote-lock="isSendingRemoteLock"
+      :is-sending-lan-action="isSendingLanAction"
       :webdav-form="webdavForm"
       :webdav-status="webdavStatus"
       :is-web-dav-syncing="isWebDavSyncing"
@@ -1028,6 +1305,16 @@ onUnmounted(() => {
       @refresh-bridge="refreshAutofillAndBridgeStatus"
       @toggle-bridge="toggleBrowserBridge"
       @toggle-close-to-tray="toggleCloseToTray"
+      @toggle-autostart="toggleAutostart"
+      @set-theme-mode="applyThemeMode"
+      @export-emergency-kit="handleExportEmergencyKit"
+      @toggle-lan-sync="toggleLanSync"
+      @regenerate-lan-secret="regenerateLanSecret"
+      @copy-lan-pairing="copyLanPairingUri"
+      @pair-lan-peer="pairLanPeer"
+      @clear-lan-peer="clearLanPeer"
+      @send-lan-action="(act) => sendLanAction(act)"
+      @trigger-remote-lock-all="triggerRemoteLockAll"
       @copy-bridge-token="copyBrowserBridgeToken"
       @regenerate-bridge-token="regenerateBrowserBridgeToken"
       @save-webdav="handleSaveWebDavConfig"
@@ -1102,6 +1389,35 @@ onUnmounted(() => {
       :form="changePwdForm"
       @close="showChangePwdModal = false"
       @submit="handleChangeMasterPassword"
+    />
+
+    <!-- TRASH MODAL -->
+    <TrashModal
+      :visible="showTrashModal"
+      :items="trashRecords"
+      :loading="isLoadingTrash"
+      @close="showTrashModal = false"
+      @restore="handleRestoreFromTrash"
+      @purge="handlePurgeFromTrash"
+      @empty-trash="handleEmptyTrash"
+    />
+
+    <!-- PASSWORD SECURITY HEALTH MODAL -->
+    <SecurityHealthModal
+      :visible="showHealthModal"
+      :report="passwordHealthReport"
+      @close="showHealthModal = false"
+      @edit-record="(rec) => { showHealthModal = false; selectedId = rec.id; openEditModal(rec); }"
+    />
+
+    <!-- QUICK ACCESS SPOTLIGHT MODAL -->
+    <QuickAccessModal
+      :visible="showQuickAccessModal"
+      :records="records"
+      :totp-map="totpMap"
+      @close="showQuickAccessModal = false"
+      @copy="copyText"
+      @select="(id) => { selectedId = id; mobileView = 'detail'; }"
     />
 
   </div>

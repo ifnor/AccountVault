@@ -2,6 +2,7 @@ use crate::models::AccountRecord;
 use crate::vault;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::{Component, Path};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BackupFileInfo {
@@ -66,10 +67,32 @@ pub fn create_snapshot_now() -> Result<BackupFileInfo, String> {
     })
 }
 
+fn validate_backup_filename(filename: &str) -> Result<&str, String> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty() {
+        return Err("备份文件名不能为空".to_string());
+    }
+    let path = Path::new(trimmed);
+    let mut comps = path.components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => return Err(format!("非法的备份文件名（禁止包含路径穿越或子目录）: {filename}")),
+    }
+    let ext_ok = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("db") || ext.eq_ignore_ascii_case("avault"));
+    if !ext_ok {
+        return Err(format!("不支持的备份文件格式: {filename}"));
+    }
+    Ok(trimmed)
+}
+
 pub fn restore_backup(filename: &str, master_password: &str) -> Result<Vec<AccountRecord>, String> {
-    let backup_path = vault::vault_data_dir().join("backups").join(filename);
+    let safe_name = validate_backup_filename(filename)?;
+    let backup_path = vault::vault_data_dir().join("backups").join(safe_name);
     if !backup_path.exists() {
-        return Err(format!("备份文件不存在: {filename}"));
+        return Err(format!("备份文件不存在: {safe_name}"));
     }
 
     let (records, key, salt) = if backup_path.extension().is_some_and(|ext| ext == "db") {
@@ -118,4 +141,33 @@ pub fn export_records_csv(records: &[AccountRecord]) -> String {
         csv.push_str(&line);
     }
     csv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_backup_filename;
+
+    #[test]
+    fn accepts_valid_backup_filenames() {
+        assert_eq!(
+            validate_backup_filename("vault_20260401_120000.db").unwrap(),
+            "vault_20260401_120000.db"
+        );
+        assert_eq!(
+            validate_backup_filename("snapshot.avault").unwrap(),
+            "snapshot.avault"
+        );
+    }
+
+    #[test]
+    fn rejects_path_traversal_and_invalid_extensions() {
+        assert!(validate_backup_filename("").is_err());
+        assert!(validate_backup_filename("../vault.db").is_err());
+        assert!(validate_backup_filename("..\\vault.db").is_err());
+        assert!(validate_backup_filename("sub/vault.db").is_err());
+        assert!(validate_backup_filename("/etc/passwd.db").is_err());
+        assert!(validate_backup_filename("C:\\Windows\\win.db").is_err());
+        assert!(validate_backup_filename("vault.txt").is_err());
+        assert!(validate_backup_filename("vault").is_err());
+    }
 }

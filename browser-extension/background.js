@@ -1,5 +1,6 @@
 import {
   decryptVaultEnvelope,
+  decryptVaultEnvelopeWithKey,
   encryptVaultEnvelope,
   generateTotp,
   smartMergeRecords
@@ -35,7 +36,8 @@ async function getConfig() {
     "av_webdav_pass",
     "av_idle_minutes",
     "av_keep_unlocked",
-    "av_prompt_style"
+    "av_prompt_style",
+    "av_auto_copy_totp"
   ]);
   return {
     mode: data.av_mode === "webdav" ? "webdav" : "bridge",
@@ -46,7 +48,8 @@ async function getConfig() {
     webdavPass: data.av_webdav_pass || "",
     idleMinutes: data.av_idle_minutes !== undefined ? Number(data.av_idle_minutes) : DEFAULT_IDLE_MIN,
     keepUnlocked: Boolean(data.av_keep_unlocked),
-    promptStyle: data.av_prompt_style === "overlay" ? "overlay" : "window"
+    promptStyle: data.av_prompt_style === "overlay" ? "overlay" : "window",
+    autoCopyTotp: data.av_auto_copy_totp !== false
   };
 }
 
@@ -69,6 +72,44 @@ function normalizeWebDavFileUrl(baseUrl) {
   }
   const base = trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
   return `${base}accounts.avault`;
+}
+
+function normalizeWebDavControlUrl(baseUrl) {
+  const trimmed = (baseUrl || "").trim();
+  if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+    throw new Error("WebDAV 地址必须以 http:// 或 https:// 开头");
+  }
+  const base = trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+  return `${base}control.avault`;
+}
+
+async function fetchRemoteLockEpoch(cfg, keyHex, saltHex) {
+  try {
+    const url = normalizeWebDavControlUrl(cfg.webdavUrl);
+    const resp = await fetch(url, { method: "GET", headers: webdavHeaders(cfg) });
+    if (!resp.ok) return null;
+    const blobText = await resp.text();
+    const decrypted = await decryptVaultEnvelopeWithKey(blobText, keyHex, saltHex);
+    const epoch = Number(decrypted?.records?.lock_epoch || 0);
+    return Number.isFinite(epoch) ? epoch : 0;
+  } catch {
+    return null;
+  }
+}
+
+async function checkRemoteLockAndRevoke(cfg, sess) {
+  if (!sess?.keyHex || !sess?.saltHex) return false;
+  const remoteEpoch = await fetchRemoteLockEpoch(cfg, sess.keyHex, sess.saltHex);
+  if (remoteEpoch === null || remoteEpoch <= 0) return false;
+  const stored = await chrome.storage.local.get(["av_seen_lock_epoch"]);
+  const seenEpoch = Number(stored.av_seen_lock_epoch || 0);
+  if (remoteEpoch > seenEpoch) {
+    await chrome.storage.local.set({ av_seen_lock_epoch: remoteEpoch });
+    await chrome.storage.session.remove(["av_session"]);
+    await clearPersistedSession();
+    return true;
+  }
+  return false;
 }
 
 function webdavHeaders(cfg) {
@@ -372,7 +413,7 @@ async function toDto(rec) {
   };
 }
 
-async function fetchWebDavRecords(cfg, masterPassword) {
+async function fetchWebDavRecords(cfg, auth) {
   const fileUrl = normalizeWebDavFileUrl(cfg.webdavUrl);
   const resp = await fetch(fileUrl, {
     method: "GET",
@@ -388,7 +429,16 @@ async function fetchWebDavRecords(cfg, masterPassword) {
     throw new Error(`WebDAV 读取失败 (HTTP ${resp.status})`);
   }
   const blobText = await resp.text();
-  const decrypted = await decryptVaultEnvelope(blobText, masterPassword);
+  let decrypted;
+  if (typeof auth === "string") {
+    decrypted = await decryptVaultEnvelope(blobText, auth);
+  } else if (auth && auth.masterPassword) {
+    decrypted = await decryptVaultEnvelope(blobText, auth.masterPassword);
+  } else if (auth && auth.keyHex && auth.saltHex) {
+    decrypted = await decryptVaultEnvelopeWithKey(blobText, auth.keyHex, auth.saltHex);
+  } else {
+    throw new Error("缺少有效解锁凭据，请重新解锁");
+  }
   const etag = resp.headers.get("etag") || "";
   const lastMod = resp.headers.get("last-modified") || "";
   const contentLen = resp.headers.get("content-length") || "";
@@ -398,7 +448,7 @@ async function fetchWebDavRecords(cfg, masterPassword) {
 let syncInFlight = null;
 
 async function syncWebDavSessionIfChanged(cfg, sess, force = false) {
-  if (!sess || !sess.masterPassword) return sess;
+  if (!sess || (!sess.masterPassword && !(sess.keyHex && sess.saltHex))) return sess;
   const now = Date.now();
   if (!force && now - (sess.lastSyncedAt || 0) < 15000) {
     return sess;
@@ -407,6 +457,10 @@ async function syncWebDavSessionIfChanged(cfg, sess, force = false) {
 
   syncInFlight = (async () => {
     try {
+      const revoked = await checkRemoteLockAndRevoke(cfg, sess);
+      if (revoked) {
+        return null;
+      }
       const fileUrl = normalizeWebDavFileUrl(cfg.webdavUrl);
       if (!force && sess.versionTag) {
         const headResp = await fetch(fileUrl, { method: "HEAD", headers: webdavHeaders(cfg) });
@@ -423,7 +477,7 @@ async function syncWebDavSessionIfChanged(cfg, sess, force = false) {
         }
       }
 
-      const remote = await fetchWebDavRecords(cfg, sess.masterPassword);
+      const remote = await fetchWebDavRecords(cfg, sess);
       const merged = smartMergeRecords(sess.records, remote.records);
       sess.records = merged;
       sess.keyHex = remote.keyHex;
@@ -475,7 +529,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         av_webdav_pass: msg.webdavPass !== undefined ? msg.webdavPass : cfg.webdavPass,
         av_idle_minutes: msg.idleMinutes !== undefined ? Number(msg.idleMinutes) : cfg.idleMinutes,
         av_keep_unlocked: keepUnlocked,
-        av_prompt_style: msg.promptStyle === "overlay" ? "overlay" : "window"
+        av_prompt_style: msg.promptStyle === "overlay" ? "overlay" : "window",
+        av_auto_copy_totp: msg.autoCopyTotp !== false
       });
       if (!keepUnlocked) {
         await clearPersistedSession();
@@ -585,6 +640,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const decryptedFromPin = await tryDecryptMasterWithPin(rawInput);
         const realMaster = decryptedFromPin !== null ? decryptedFromPin : rawInput;
         const res = await fetchWebDavRecords(cfg, realMaster);
+        const remoteEpoch = await fetchRemoteLockEpoch(cfg, res.keyHex, res.saltHex);
+        if (remoteEpoch !== null && remoteEpoch > 0) {
+          await chrome.storage.local.set({ av_seen_lock_epoch: remoteEpoch });
+        }
         await saveWebDavSession({
           records: res.records,
           keyHex: res.keyHex,
@@ -700,6 +759,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           return;
         }
         sess = await syncWebDavSessionIfChanged(cfg, sess, false);
+        if (!sess) {
+          sendResponse({
+            ok: false,
+            mode: "webdav",
+            locked: true,
+            hasPin: await hasPinVault(),
+            error: "已收到远程锁定指令，会话已吊销，请重新解锁"
+          });
+          return;
+        }
         const targetHost = extractHost(msg.domain || msg.url || "");
         const matched = sess.records.filter((r) => !r.deleted_at && domainMatches(r, targetHost));
         const items = await Promise.all(matched.map(toDto));
@@ -759,7 +828,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           let keyHex = sess.keyHex;
           let saltHex = sess.saltHex;
           try {
-            const remote = await fetchWebDavRecords(cfg, sess.masterPassword);
+            const remote = await fetchWebDavRecords(cfg, sess);
             baseRecords = smartMergeRecords(sess.records, remote.records);
             keyHex = remote.keyHex;
             saltHex = remote.saltHex;
@@ -864,6 +933,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           return;
         }
         sess = await syncWebDavSessionIfChanged(cfg, sess, false);
+        if (!sess) {
+          sendResponse({ ok: false, locked: true, items: [] });
+          return;
+        }
         const rpHost = extractHost(msg.rpId || "");
         const allowIds = msg.allowIds || [];
         const items = [];
@@ -910,7 +983,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           let keyHex = sess.keyHex;
           let saltHex = sess.saltHex;
           try {
-            const remote = await fetchWebDavRecords(cfg, sess.masterPassword);
+            const remote = await fetchWebDavRecords(cfg, sess);
             baseRecords = smartMergeRecords(sess.records, remote.records);
             keyHex = remote.keyHex;
             saltHex = remote.saltHex;

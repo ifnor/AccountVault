@@ -5,7 +5,9 @@ pub mod browser_bridge;
 pub mod favicon;
 pub mod hello;
 pub mod in_app_browser;
+pub mod lan_sync;
 pub mod models;
+pub mod remote_control;
 pub mod takeover;
 pub mod totp;
 pub mod updater;
@@ -194,15 +196,34 @@ fn save_record(
 
     let mut records = state.records.write();
     if let Some(pos) = records.iter().position(|r| r.id == record.id) {
+        let existing = &records[pos];
         if record.created_at == 0 {
-            record.created_at = if records[pos].created_at != 0 {
-                records[pos].created_at
-            } else if records[pos].updated_at != 0 {
-                records[pos].updated_at
+            record.created_at = if existing.created_at != 0 {
+                existing.created_at
+            } else if existing.updated_at != 0 {
+                existing.updated_at
             } else {
                 now
             };
         }
+        // 保留既有密码历史，若密码发生变更则自动追加旧密码（最多保留 10 条）
+        let mut history = existing.password_history.clone();
+        if !existing.password.is_empty() && existing.password != record.password {
+            let duplicate_latest = history
+                .first()
+                .is_some_and(|h| h.password == existing.password);
+            if !duplicate_latest {
+                history.insert(
+                    0,
+                    models::PasswordHistoryEntry {
+                        password: existing.password.clone(),
+                        changed_at: now,
+                    },
+                );
+                history.truncate(10);
+            }
+        }
+        record.password_history = history;
         records[pos] = record.clone();
     } else {
         if record.created_at == 0 {
@@ -241,6 +262,84 @@ fn delete_record(id: String, state: State<'_, AppState>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+fn get_trash_records(state: State<'_, AppState>) -> Result<Vec<AccountRecord>, String> {
+    if state.master_password.read().is_none() {
+        return Err("保险库已锁定".to_string());
+    }
+    let records = state.records.read();
+    let mut trashed: Vec<AccountRecord> = records
+        .iter()
+        .filter(|r| r.deleted_at.is_some())
+        .cloned()
+        .collect();
+    trashed.sort_by_key(|a| std::cmp::Reverse(a.deleted_at.unwrap_or(0)));
+    Ok(trashed)
+}
+
+#[tauri::command]
+fn restore_record(id: String, state: State<'_, AppState>) -> Result<AccountRecord, String> {
+    let password_lock = state.master_password.read();
+    let password = password_lock.as_ref().ok_or("保险库已锁定，无法恢复")?;
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+
+    let mut records = state.records.write();
+    let pos = records
+        .iter()
+        .position(|r| r.id == id)
+        .ok_or_else(|| "回收站中未找到该记录".to_string())?;
+
+    records[pos].deleted_at = None;
+    records[pos].updated_at = now;
+    let restored = records[pos].clone();
+
+    if let Some((key, _)) = state.vault_key.read().as_ref() {
+        vault::save_record_to_db(&restored, key)?;
+    } else {
+        vault::save_vault_atomic(&records, password, 30)?;
+    }
+    sync_android_autofill_records(&records);
+    Ok(restored)
+}
+
+#[tauri::command]
+fn purge_record(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let password_lock = state.master_password.read();
+    let password = password_lock.as_ref().ok_or("保险库已锁定，无法彻底删除")?;
+
+    let mut records = state.records.write();
+    records.retain(|r| r.id != id);
+
+    if state.vault_key.read().is_some() {
+        vault::purge_record_from_db(&id)?;
+    } else {
+        vault::save_vault_atomic(&records, password, 30)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn empty_trash(state: State<'_, AppState>) -> Result<usize, String> {
+    let password_lock = state.master_password.read();
+    let password = password_lock.as_ref().ok_or("保险库已锁定，无法清空回收站")?;
+
+    let mut records = state.records.write();
+    let before = records.len();
+    records.retain(|r| r.deleted_at.is_none());
+    let removed = before.saturating_sub(records.len());
+
+    if state.vault_key.read().is_some() {
+        let _ = vault::purge_trash_from_db()?;
+    } else {
+        vault::save_vault_atomic(&records, password, 30)?;
+    }
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -833,6 +932,187 @@ fn set_close_to_tray(enabled: bool) {
     CLOSE_TO_TRAY.store(enabled, Ordering::Relaxed);
 }
 
+#[tauri::command]
+async fn trigger_remote_lock_all(
+    reason: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<remote_control::RemoteControlState, String> {
+    let (key, salt) = state
+        .vault_key
+        .read()
+        .ok_or("请先解锁保险库后再发起远程锁定")?;
+    remote_control::trigger_remote_lock_all(&key, &salt, reason).await
+}
+
+#[tauri::command]
+async fn check_remote_lock_status(
+    state: State<'_, AppState>,
+) -> Result<remote_control::RemoteLockCheckResult, String> {
+    let Some((key, salt)) = *state.vault_key.read() else {
+        return Ok(remote_control::RemoteLockCheckResult {
+            should_lock: false,
+            remote_epoch: 0,
+            local_epoch: 0,
+            locked_by: String::new(),
+            locked_at: 0,
+            reason: String::new(),
+        });
+    };
+    let res = remote_control::check_remote_lock(&key, &salt).await?;
+    if res.should_lock {
+        *state.master_password.write() = None;
+        *state.vault_key.write() = None;
+        state.records.write().clear();
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn get_lan_sync_status() -> lan_sync::LanSyncStatus {
+    lan_sync::get_lan_status()
+}
+
+#[tauri::command]
+fn set_lan_sync_enabled(
+    enabled: bool,
+    app: tauri::AppHandle,
+) -> Result<lan_sync::LanSyncStatus, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        lan_sync::set_lan_enabled(app, enabled)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, enabled);
+        Err("移动端不作为局域网协同服务端运行，请使用下方「配对桌面端」功能".to_string())
+    }
+}
+
+#[tauri::command]
+fn regenerate_lan_sync_secret() -> Result<lan_sync::LanSyncStatus, String> {
+    lan_sync::regenerate_lan_secret()
+}
+
+#[tauri::command]
+fn get_lan_peer() -> Option<lan_sync::LanPeerConfig> {
+    lan_sync::load_lan_peer()
+}
+
+#[tauri::command]
+fn pair_lan_peer(uri: String) -> Result<lan_sync::LanPeerConfig, String> {
+    let peer = lan_sync::parse_pairing_uri(&uri)?;
+    lan_sync::save_lan_peer(Some(&peer))?;
+    Ok(peer)
+}
+
+#[tauri::command]
+fn clear_lan_peer() -> Result<(), String> {
+    lan_sync::save_lan_peer(None)
+}
+
+#[tauri::command]
+async fn send_lan_action(
+    action: String,
+    title: Option<String>,
+    account: Option<String>,
+    password: Option<String>,
+    totp_code: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<lan_sync::LanCommandResult, String> {
+    let peer = lan_sync::load_lan_peer().ok_or("尚未配对任何局域网桌面端设备")?;
+    let master_password = if action == "remote_unlock" {
+        state
+            .master_password
+            .read()
+            .clone()
+            .ok_or("请先在本机解锁保险库后再远程解锁电脑端")?
+    } else {
+        String::new()
+    };
+
+    let payload = lan_sync::LanCommandPayload {
+        action,
+        timestamp: 0,
+        nonce: String::new(),
+        title: title.unwrap_or_default(),
+        account: account.unwrap_or_default(),
+        password: password.unwrap_or_default(),
+        totp_code: totp_code.unwrap_or_default(),
+        master_password,
+        sender: String::new(),
+    };
+    lan_sync::send_lan_command(&peer, payload).await
+}
+
+#[tauri::command]
+fn get_autostart_enabled() -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let output = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "AccountVault",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("查询开机自启状态失败: {e}"))?;
+        Ok(output.status.success())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let reg_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let value = format!("\"{}\" --minimized", exe.display());
+            let status = std::process::Command::new("reg")
+                .args([
+                    "add",
+                    reg_key,
+                    "/v",
+                    "AccountVault",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &value,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("写入开机自启注册表失败: {e}"))?;
+            if !status.success() {
+                return Err("写入开机自启注册表失败".to_string());
+            }
+            Ok(true)
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", reg_key, "/v", "AccountVault", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            Ok(false)
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Err("当前平台暂不支持开机自启设置".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState {
@@ -871,6 +1151,11 @@ pub fn run() {
 
             #[cfg(not(target_os = "android"))]
             browser_bridge::start_bridge_server(app.handle().clone());
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if lan_sync::load_lan_config().enabled {
+                lan_sync::ensure_lan_server_started(app.handle().clone());
+            }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -924,6 +1209,50 @@ pub fn run() {
                     tray_builder = tray_builder.icon(icon);
                 }
                 let _ = tray_builder.build(app)?;
+
+                if std::env::args().any(|a| a == "--minimized")
+                    && let Some(win) = app.get_webview_window("main")
+                {
+                    let _ = win.hide();
+                }
+
+                // Windows 全局快捷键：Ctrl+Shift+Space 随时唤起快速检索面板
+                #[cfg(target_os = "windows")]
+                {
+                    let hotkey_app = app.handle().clone();
+                    std::thread::spawn(move || {
+                        use windows::Win32::UI::Input::KeyboardAndMouse::{
+                            RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_CONTROL,
+                            MOD_NOREPEAT, MOD_SHIFT, VK_SPACE,
+                        };
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            GetMessageW, MSG, WM_HOTKEY,
+                        };
+
+                        const HOTKEY_ID: i32 = 0x4156;
+                        let mods: HOT_KEY_MODIFIERS = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+                        // SAFETY: Win32 RegisterHotKey / GetMessageW on dedicated thread with no HWND
+                        unsafe {
+                            if RegisterHotKey(None, HOTKEY_ID, mods, VK_SPACE.0 as u32).is_ok() {
+                                let mut msg = MSG::default();
+                                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                                    if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID
+                                    {
+                                        if let Some(win) =
+                                            hotkey_app.get_webview_window("main")
+                                        {
+                                            let _ = win.unminimize();
+                                            let _ = win.show();
+                                            let _ = win.set_focus();
+                                        }
+                                        let _ = hotkey_app.emit("open-quick-access", ());
+                                    }
+                                }
+                                let _ = UnregisterHotKey(None, HOTKEY_ID);
+                            }
+                        }
+                    });
+                }
             }
 
             #[cfg(debug_assertions)]
@@ -951,6 +1280,10 @@ pub fn run() {
             get_records,
             save_record,
             delete_record,
+            get_trash_records,
+            restore_record,
+            purge_record,
+            empty_trash,
             batch_update_records,
             batch_delete_records,
             change_master_password,
@@ -992,7 +1325,18 @@ pub fn run() {
             favicon::get_cached_favicons,
             favicon::fetch_and_cache_favicon,
             increment_hotp_counter,
-            set_close_to_tray
+            set_close_to_tray,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            trigger_remote_lock_all,
+            check_remote_lock_status,
+            get_lan_sync_status,
+            set_lan_sync_enabled,
+            regenerate_lan_sync_secret,
+            get_lan_peer,
+            pair_lan_peer,
+            clear_lan_peer,
+            send_lan_action
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

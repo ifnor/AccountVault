@@ -233,3 +233,115 @@ body {
   cursor: pointer;
 }
 .link-btn:hover { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+
+/* Saved Field Mappings Manager */
+.saved-mappings-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+}
+.saved-mappings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.mapping-count {
+  font-size: 10.5px;
+  color: #64748b;
+  background: #f1f5f9;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.mappings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.mapping-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+}
+.mapping-meta {
+  min-width: 0;
+  flex: 1;
+}
+.mapping-pattern {
+  font-size: 11px;
+  font-weight: 600;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mapping-tags {
+  font-size: 10px;
+  color: #64748b;
+}
+.mapping-del {
+  border: 1px solid #fecaca;
+  background: #fff1f2;
+  color: #dc2626;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.mapping-del:hover { background: #fee2e2; }
+.mapping-empty {
+  font-size: 11px;
+  color: #94a3b8;
+  text-align: center;
+  padding: 8px 4px;
+}
+
+/* Password Generator Panel */
+.gen-output-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.gen-output {
+  flex: 1;
+  margin-bottom: 0 !important;
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+.gen-len-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.gen-opts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 8px;
+}
+
+/* Dark Mode (follows system preference) */
+@media (prefers-color-scheme: dark) {
+  body { background: #0f172a; color: #e2e8f0; }
+  .header, .panel, .card, .empty { background: #1e293b; border-color: #334155; }
+  .title, .card-title, .panel-head, .about-name, .mapping-pattern { color: #f1f5f9; }
+  .status, .card-sub, .label, .section-label, .about-desc, .update-tip, .mapping-tags { color: #94a3b8; }
+  .input, .search { background: #0f172a; border-color: #334155; color: #f1f5f9; }
+  .btn, .icon-btn, .link-btn, .mode-tab { background: #0f172a; border-color: #334155; color: #e2e8f0; }
+  .btn:hover, .icon-btn:hover, .link-btn:hover { background: #334155; }
+  .btn.primary, .mode-tab.active { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+  .update-box, .mapping-item { background: #0f172a; border-color: #334155; }
+  .update-notes { background: #1e293b; border-color: #334155; color: #cbd5e1; }
+  .ver-chip, .mapping-count { background: #172554; color: #93c5fd; }
+}

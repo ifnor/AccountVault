@@ -177,6 +177,55 @@ const emit = defineEmits<{
         </div>
 
         <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label class="block text-xs font-semibold text-[#5f6368]">自定义字段（API Key / PIN / 密保等）</label>
+            <button
+              type="button"
+              @click="form.custom_fields = [...(form.custom_fields || []), { name: '', value: '', hidden: false }]"
+              class="text-[11px] text-[#1a73e8] hover:underline font-medium cursor-pointer"
+            >
+              + 添加字段
+            </button>
+          </div>
+          <div v-if="form.custom_fields && form.custom_fields.length > 0" class="space-y-2 mb-2">
+            <div
+              v-for="(cf, idx) in form.custom_fields"
+              :key="idx"
+              class="flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                v-model="cf.name"
+                placeholder="字段名 (如 API Key)"
+                class="w-28 sm:w-32 px-2.5 py-1.5 bg-[#f1f3f4] focus:bg-white rounded-lg border border-transparent focus:border-[#1a73e8] text-xs outline-none"
+              />
+              <input
+                :type="cf.hidden ? 'password' : 'text'"
+                v-model="cf.value"
+                placeholder="字段值"
+                class="flex-1 min-w-0 px-2.5 py-1.5 bg-[#f1f3f4] focus:bg-white rounded-lg border border-transparent focus:border-[#1a73e8] text-xs outline-none font-mono"
+              />
+              <button
+                type="button"
+                @click="cf.hidden = !cf.hidden"
+                :title="cf.hidden ? '当前为密文隐藏，点击切换明文' : '当前为明文，点击切换密文隐藏'"
+                :class="['px-2 py-1.5 rounded-lg text-[11px] border cursor-pointer flex-shrink-0', cf.hidden ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-[#f8fafd] text-[#5f6368] border-[#dadce0]']"
+              >
+                {{ cf.hidden ? '密' : '明' }}
+              </button>
+              <button
+                type="button"
+                @click="form.custom_fields.splice(idx, 1)"
+                class="px-2 py-1.5 text-rose-500 hover:bg-rose-50 rounded-lg text-xs cursor-pointer flex-shrink-0"
+                title="移除此字段"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div>
           <label class="block text-xs font-semibold text-[#5f6368] mb-1">备注</label>
           <textarea v-model="form.notes" rows="2" placeholder="添加任何重要记录、API Key 或安全提示..." class="w-full px-3 py-2 bg-[#f1f3f4] focus:bg-white rounded-xl border border-transparent focus:border-[#1a73e8] text-xs outline-none resize-none"></textarea>
         </div>
