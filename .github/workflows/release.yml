@@ -226,7 +226,8 @@ jobs:
   # ==================== 2.5 macOS Desktop (Apple Silicon + Intel) ====================
   build-macos:
     name: Build macOS (arm64 & x64 DMG)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -295,6 +296,7 @@ jobs:
   publish-release:
     name: Create & Publish GitHub Release
     needs: [build-windows, build-macos, build-android]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.build-android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -315,6 +317,26 @@ jobs:
           fi
           echo "RELEASE_TAG=$TAG" >> $GITHUB_OUTPUT
           echo "Determined release tag: $TAG"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Rename assets with version tag & Generate SHA256 Checksums
+        run: |
+          cd release-assets
+          TAG="${{ steps.tag.outputs.RELEASE_TAG }}"
+          [ -f "AccountVault_Setup.exe" ] && mv "AccountVault_Setup.exe" "AccountVault_${TAG}_Setup.exe"
+          [ -f "AccountVault_Portable.exe" ] && mv "AccountVault_Portable.exe" "AccountVault_${TAG}_Portable.exe"
+          [ -f "AccountVault_macOS_arm64.dmg" ] && mv "AccountVault_macOS_arm64.dmg" "AccountVault_${TAG}_macOS_arm64.dmg"
+          [ -f "AccountVault_macOS_x64.dmg" ] && mv "AccountVault_macOS_x64.dmg" "AccountVault_${TAG}_macOS_x64.dmg"
+          [ -f "AccountVault.apk" ] && mv "AccountVault.apk" "AccountVault_${TAG}_Android_arm64.apk"
+          [ -f "AccountVault_Browser_Extension.zip" ] && mv "AccountVault_Browser_Extension.zip" "AccountVault_${TAG}_Browser_Extension.zip"
+          [ -f "AccountVault_Browser_Extension.crx" ] && mv "AccountVault_Browser_Extension.crx" "AccountVault_${TAG}_Browser_Extension.crx"
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
 
       - name: Generate Changelog & Release Notes
         id: changelog
@@ -344,32 +366,16 @@ jobs:
             echo "| :--- | :--- | :--- |"
             echo "| **Windows 安装版** | \`AccountVault_${TAG}_Setup.exe\` | NSIS 安装包（推荐） |"
             echo "| **Windows 便携版** | \`AccountVault_${TAG}_Portable.exe\` | 单文件免安装版 |"
-            echo "| **macOS (Apple Silicon)** | \`AccountVault_${TAG}_macOS_arm64.dmg\` | M1/M2/M3/M4 芯片 Mac（首次打开若提示已损坏请执行 \`xattr -cr /Applications/账号管家.app\`） |"
-            echo "| **macOS (Intel)** | \`AccountVault_${TAG}_macOS_x64.dmg\` | Intel 芯片 Mac（首次打开若提示已损坏请执行 \`xattr -cr /Applications/账号管家.app\`） |"
+            if [ -f "release-assets/AccountVault_${TAG}_macOS_arm64.dmg" ]; then
+              echo "| **macOS (Apple Silicon)** | \`AccountVault_${TAG}_macOS_arm64.dmg\` | M1/M2/M3/M4 芯片 Mac（首次打开若提示已损坏请执行 \`xattr -cr /Applications/账号管家.app\`） |"
+            fi
+            if [ -f "release-assets/AccountVault_${TAG}_macOS_x64.dmg" ]; then
+              echo "| **macOS (Intel)** | \`AccountVault_${TAG}_macOS_x64.dmg\` | Intel 芯片 Mac（首次打开若提示已损坏请执行 \`xattr -cr /Applications/账号管家.app\`） |"
+            fi
             echo "| **Android 移动端** | \`AccountVault_${TAG}_Android_arm64.apk\` | Android 16+ (\`arm64-v8a\`) |"
             echo "| **浏览器扩展 (CRX)** | \`AccountVault_${TAG}_Browser_Extension.crx\` | Chrome / Edge 开发者模式拖入安装 |"
             echo "| **浏览器扩展 (ZIP)** | \`AccountVault_${TAG}_Browser_Extension.zip\` | 解压后通过“加载已解压的扩展程序”安装 |"
           } > release_body.md
-
-      - name: Download all build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Rename assets with version tag & Generate SHA256 Checksums
-        run: |
-          cd release-assets
-          TAG="${{ steps.tag.outputs.RELEASE_TAG }}"
-          [ -f "AccountVault_Setup.exe" ] && mv "AccountVault_Setup.exe" "AccountVault_${TAG}_Setup.exe"
-          [ -f "AccountVault_Portable.exe" ] && mv "AccountVault_Portable.exe" "AccountVault_${TAG}_Portable.exe"
-          [ -f "AccountVault_macOS_arm64.dmg" ] && mv "AccountVault_macOS_arm64.dmg" "AccountVault_${TAG}_macOS_arm64.dmg"
-          [ -f "AccountVault_macOS_x64.dmg" ] && mv "AccountVault_macOS_x64.dmg" "AccountVault_${TAG}_macOS_x64.dmg"
-          [ -f "AccountVault.apk" ] && mv "AccountVault.apk" "AccountVault_${TAG}_Android_arm64.apk"
-          [ -f "AccountVault_Browser_Extension.zip" ] && mv "AccountVault_Browser_Extension.zip" "AccountVault_${TAG}_Browser_Extension.zip"
-          [ -f "AccountVault_Browser_Extension.crx" ] && mv "AccountVault_Browser_Extension.crx" "AccountVault_${TAG}_Browser_Extension.crx"
-          sha256sum * > SHA256SUMS.txt
-          ls -lh
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2

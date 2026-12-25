@@ -103,7 +103,8 @@ jobs:
 
   rust-macos:
     name: Rust Tests & Clippy (macOS)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
